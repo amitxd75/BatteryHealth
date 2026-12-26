@@ -102,7 +102,7 @@ object AdvancedParser {
 }
 
 object AdbAccess {
-    const val COMMAND = "adb shell pm grant in.xd.batteryHealth android.permission.DUMP\nadb shell pm grant in.xd.batteryHealth android.permission.PACKAGE_USAGE_STATS\nadb shell pm grant in.xd.batteryHealth android.permission.INTERACT_ACROSS_USERS\nadb shell appops set in.xd.batteryHealth GET_USAGE_STATS allow"
+    const val COMMAND = "adb shell pm grant in.xd.batteryHealth android.permission.DUMP\nadb shell pm grant in.xd.batteryHealth android.permission.PACKAGE_USAGE_STATS\nadb shell appops set in.xd.batteryHealth GET_USAGE_STATS allow"
 
     /** Reads batterystats through the app's own ADB-granted DUMP permission. Call off the main thread. */
     fun fetchCheckin(): Result<String> = runCatching {
@@ -229,8 +229,7 @@ object UsageReader {
         return when {
             min >= 60 -> String.format(Locale.US, "%d h %02d m", min / 60, min % 60)
             min > 0 -> "$min m"
-            ms > 0 -> "<1 m"
-            else -> "0 m"
+            else -> "0 h 0 m"
         }
     }
 }

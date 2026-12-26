@@ -134,6 +134,12 @@ fun AdvancedScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
             }
             Spacer(Modifier.height(10.dp))
             CommandBlock(AdbAccess.COMMAND)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Tip: On realme / OPPO / OnePlus, enable \"Disable permission monitoring\" in Developer options first. On Xiaomi / HyperOS, enable \"USB debugging (Security settings)\".",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(10.dp))
             PrimaryButton(
                 if (checking) "Checking…" else if (liveOn) "Refresh live stats" else "Check access",
@@ -173,7 +179,7 @@ fun AdvancedScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         GroupedContainer(1) { _, shape ->
-            GroupedActionTile("Offline by design", shape, subtitle = "No internet permission; zero uploads.", icon = Icons.Rounded.Shield, showChevron = false)
+            GroupedActionTile("Local data only", shape, subtitle = "No accounts or telemetry. Internet only for GitHub update checks.", icon = Icons.Rounded.Shield, showChevron = false)
         }
     }
 }
