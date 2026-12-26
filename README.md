@@ -1,0 +1,32 @@
+# Battery Health
+
+An offline-first Android battery health and usage monitor built with **Kotlin**, **Jetpack Compose**, and **Material 3 Expressive**. Reads real hardware data directly from Android's battery APIs and power-supply sysfs — no accounts, no ads, no internet permission.
+
+## Features
+
+- **Real Battery Health**: Weighted multi-method health calculation (battery chip `charge_full`/`soh`, saved 100% charge-counter readings, charging session estimates, and full-discharge capacity test) with confidence scoring and outlier exclusion.
+- **Merged Usage & Charging Tab**: AccuBattery-style combined charge and drain timeline graph (`%`, `W`, `°C` modes with interactive touch scrubbing and screen-on strip), wavy live charging indicator, ETA with taper curve, screen-on / awake-off / deep-sleep split, and history drill-downs.
+- **Battery Care Score & Wear Estimate**: 14-day charging habit score plus cycle-based or regression-based wear projection to 80%.
+- **Overnight Drain & Benchmarks**: Doze-safe overnight drain detection with morning summary, manual overnight test, full-discharge capacity test, and standardized screen-on life test.
+- **Live Monitor Notification**: Dynamic numeric status-bar `%` icon, level-accented badge, live charging metrics (`W`, `Full In` ETA, `°C`), and on-battery screen-on/drain readout with Live, Quiet, and Hidden modes.
+- **Home Screen Widgets**: 6 solid Material 3 widgets with Android 12+ dynamic wallpaper colors.
+- **Advanced Mode (Optional)**: Per-app battery use and wakelocks via one-time ADB permission or local `dumpsys batterystats --checkin` file import.
+- **Themes**: Dynamic (Material You), Light, Dark, and AMOLED Black using variable `Google Sans Flex` typography and expressive spring motion.
+
+## Build
+
+Requires Android SDK 37 (`compileSdk = 37`, `targetSdk = 36`, `minSdk = 32`) and JDK 17.
+
+```bash
+./gradlew assembleDebug
+```
+
+For a signed, R8-shrunk release build (`arm64-v8a`), create `keystore.properties` and point it at your release keystore (excluded by `.gitignore`), then run:
+
+```bash
+./gradlew assembleRelease
+```
+
+## Privacy
+
+`Battery Health` does not request `android.permission.INTERNET`. All readings, sessions, and diagnostics stay on your device.
