@@ -1,0 +1,476 @@
+package `in`.xd.batteryHealth
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.PowerManager
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.round
+import kotlin.math.roundToInt
+
+object BatteryReader {
+    private const val TAG = "BatteryReader"
+
+    private fun readLong(path: String): Long? = try {
+        val f = File(path)
+        if (f.canRead()) f.readText().trim().toLongOrNull() else null
+    } catch (_: Throwable) { null }
+
+    private fun firstLong(vararg paths: String): Long? {
+        for (p in paths) readLong(p)?.let { return it }
+        return null
+    }
+
+    private fun scaleMah(v: Long?): Int? {
+        if (v == null) return null
+        val scaled = if (v > 100_000) v / 1000.0 else v.toDouble()
+        return if (scaled in 500.0..30_000.0) scaled.roundToInt() else null
+    }
+
+    fun readChip(intent: Intent? = null): ChipInfo {
+        val full = scaleMah(firstLong(
+            "/sys/class/power_supply/battery/charge_full",
+            "/sys/class/power_supply/battery/battery_fcc",
+            "/sys/class/power_supply/bms/charge_full",
+            "/sys/class/power_supply/bms/battery_fcc"
+        ))
+        val design = scaleMah(firstLong(
+            "/sys/class/power_supply/battery/charge_full_design",
+            "/sys/class/power_supply/battery/design_capacity",
+            "/sys/class/power_supply/bms/charge_full_design",
+            "/sys/class/power_supply/bms/design_capacity"
+        ))
+        val sysfsCycles = firstLong(
+            "/sys/class/power_supply/battery/cycle_count",
+            "/sys/class/power_supply/battery/battery_cc",
+            "/sys/class/power_supply/bms/cycle_count"
+        )?.takeIf { it in 1..20_000 }?.toInt()
+        val androidCycles = if (Build.VERSION.SDK_INT >= 34 && intent != null) {
+            intent.getIntExtra("android.os.extra.CYCLE_COUNT", -1).takeIf { it in 1..20_000 }
+        } else null
+        val cycles = sysfsCycles ?: androidCycles
+        val cyclesSource = when {
+            sysfsCycles != null -> "Battery chip"
+            androidCycles != null -> "Android"
+            else -> null
+        }
+        val sohRaw = firstLong(
+            "/sys/class/power_supply/battery/batt_soh",
+            "/sys/class/power_supply/battery/battery_soh"
+        )
+        var soh: Double? = sohRaw?.toDouble()?.takeIf { it in 1.0..120.0 }
+        if (soh != null && soh > 0 && soh < 1.0) soh *= 100.0
+        return ChipInfo(full, design, cycles, soh, cyclesSource)
+    }
+
+    fun readPhoneCapacity(context: Context): Int? {
+        // 1) PowerProfile reflection (typical capacity reported by the phone)
+        val pp = try {
+            val c = Class.forName("com.android.internal.os.PowerProfile")
+            val inst = c.getConstructor(Context::class.java).newInstance(context)
+            val m = c.getMethod("getBatteryCapacity")
+            (m.invoke(inst) as? Number)?.toDouble()
+        } catch (_: Throwable) { null }
+        if (pp != null && pp in 200.0..30_000.0) {
+            val corrected = if (Build.MANUFACTURER.contains("samsung", ignoreCase = true)) {
+                // Samsung's minimum/rated value: approximate typical capacity.
+                round(pp / 0.971 / 50.0) * 50.0
+            } else pp
+            return corrected.roundToInt()
+        }
+        // 2) sysfs design capacity fallback
+        return scaleMah(firstLong(
+            "/sys/class/power_supply/battery/charge_full_design",
+            "/sys/class/power_supply/battery/design_capacity"
+        ))
+    }
+
+    fun readCpuTemp(): Double? {
+        return try {
+            val dir = File("/sys/class/thermal")
+            val zones = dir.listFiles { f -> f.name.startsWith("thermal_zone") } ?: emptyArray()
+            for (z in zones) {
+                val type = File(z, "type").takeIf { it.canRead() }?.readText()?.trim()?.lowercase() ?: continue
+                if (!type.contains("cpu") && !type.contains("soc") && !type.contains("gpu") && !type.contains("ap")) continue
+                val raw = File(z, "temp").takeIf { it.canRead() }?.readText()?.trim()?.toDoubleOrNull() ?: continue
+                val c = if (abs(raw) > 200.0) raw / 1000.0 else raw
+                if (c in -20.0..150.0) return c
+            }
+            null
+        } catch (_: Throwable) { null }
+    }
+
+    fun readAverageCurrent(context: Context, prefs: Prefs): Double? {
+        return try {
+            val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val raw = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_AVERAGE)
+            if (raw == Int.MIN_VALUE) return null
+            val scale = if (prefs.currentMicro || abs(raw.toLong()) > 100_000L) 1000.0 else 1.0
+            var ma = raw / scale
+            if (prefs.currentInverted) ma = -ma
+            ma
+        } catch (_: Throwable) { null }
+    }
+
+    fun read(context: Context, prefs: Prefs): Snapshot {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val intent: Intent? = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val levelIntent = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scaleIntent = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val level: Int? = when {
+            levelIntent >= 0 && scaleIntent > 0 -> (levelIntent * 100f / scaleIntent).roundToInt()
+            else -> bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+        }
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1)?.takeIf { it >= 0 }
+            ?: bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_STATUS)
+        val plug = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val voltage = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)?.takeIf { it > 0 }
+            ?: firstLong(
+                "/sys/class/power_supply/battery/voltage_now",
+                "/sys/class/oplus_chg/battery/battery_vol",
+                "/sys/class/power_supply/bms/voltage_now",
+                "/sys/class/power_supply/battery/batt_vol",
+                "/sys/class/oplus_chg/battery/battery_voltage"
+            )?.let { (if (it > 100_000) it / 1000 else it).toInt() }?.takeIf { it > 0 }
+        val tempRaw = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        val temp: Double? = if (tempRaw != Int.MIN_VALUE) {
+            val t = tempRaw / 10.0
+            if (t in -40.0..120.0) t else null
+        } else readLong("/sys/class/power_supply/battery/temp")?.let { raw ->
+            val t = if (abs(raw) > 200) raw / 10.0 else raw.toDouble()
+            if (t in -40.0..120.0) t else null
+        }
+        val counterUah = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+        val counter = if (counterUah != Int.MIN_VALUE && counterUah != 0) counterUah / 1000 else null
+        val rawCurrent = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW).takeIf { it != Int.MIN_VALUE }
+        var currentMa: Double? = rawCurrent?.let { raw ->
+            val scale = if (prefs.currentMicro || abs(raw.toLong()) > 100_000L) 1000.0 else 1.0
+            var ma = raw / scale
+            if (prefs.currentInverted) ma = -ma
+            ma
+        }
+        val tech = intent?.getStringExtra(BatteryManager.EXTRA_TECHNOLOGY)?.takeIf { it.isNotBlank() }
+        val healthFlag = intent?.getIntExtra(BatteryManager.EXTRA_HEALTH, 1) ?: 1
+        val chip = readChip(intent)
+        val phoneCapacity = readPhoneCapacity(context)
+        val original = if (prefs.designMah > 0) prefs.designMah else phoneCapacity
+        val detectedCells = prefs.cells.takeIf { it in 1..2 } ?: if ((voltage ?: 0) > 5000) 2 else 1
+        val eta = bm.computeChargeTimeRemaining().takeIf { it > 0 }
+        return Snapshot(
+            level = level, status = status, plug = plug, voltageMv = voltage, tempC = temp,
+            counterMah = counter, currentMa = currentMa, rawCurrentUa = rawCurrent?.toLong(),
+            technology = tech, healthFlag = healthFlag, capacityMah = original, chip = chip,
+            cells = detectedCells, ts = System.currentTimeMillis(), etaPhoneMs = eta
+        )
+    }
+}
+
+object Calc {
+    fun fmtDuration(ms: Long): String {
+        if (ms <= 0) return "0 m"
+        val totalMin = ms / 60000
+        val h = totalMin / 60
+        val m = totalMin % 60
+        return when {
+            h > 0 && m > 0 -> "$h h $m m"
+            h > 0 -> "$h h"
+            else -> "$m m"
+        }
+    }
+
+    fun fmtDurationCompact(ms: Long): String {
+        if (ms <= 0) return "0m"
+        val totalMin = ms / 60000
+        val h = totalMin / 60
+        val m = totalMin % 60
+        return when {
+            totalMin < 1 -> "<1m"
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
+        }
+    }
+
+    fun fmtTime24(ts: Long): String = if (ts <= 0) "—" else SimpleDateFormat("HH:mm", Locale.US).format(Date(ts))
+
+    fun chargingSpeedLabel(watts: Double): String = when {
+        watts < 3.0 -> "Very Slow"
+        watts < 7.5 -> "Slow"
+        watts < 15.0 -> "Standard"
+        watts < 30.0 -> "Fast"
+        watts < 60.0 -> "Very Fast"
+        else -> "Super Fast"
+    }
+
+    fun fmtHoursMinutes(ms: Long): String {
+        val totalMin = (ms / 60000).coerceAtLeast(0)
+        return String.format(Locale.US, "%d:%02d", totalMin / 60, totalMin % 60)
+    }
+
+    fun fmtTime(ts: Long): String = if (ts <= 0) "—" else SimpleDateFormat("h:mm a", Locale.US).format(Date(ts))
+    fun fmtDateTime(ts: Long): String = if (ts <= 0) "—" else SimpleDateFormat("d MMM · h:mm a", Locale.US).format(Date(ts))
+    fun fmtShortDate(ts: Long): String = if (ts <= 0) "—" else SimpleDateFormat("d MMM", Locale.US).format(Date(ts))
+    fun fmtNumber(v: Double, digits: Int = 1): String = String.format(Locale.US, "%.${digits}f", v)
+    fun fmtInt(v: Int): String = String.format(Locale.US, "%,d", v)
+    fun fmtMah(v: Double?): String = if (v == null) "Not available" else "${fmtInt(v.roundToInt())} mAh"
+    fun fmtMah(v: Int?): String = if (v == null) "Not available" else "${fmtInt(v)} mAh"
+    fun fmtW(v: Double?): String = if (v == null) "Not available" else "${fmtNumber(v)} W"
+    fun fmtTemp(v: Double?): String = if (v == null) "Not available" else "${fmtNumber(v)}°C"
+    fun fmtPct(v: Double?): String = if (v == null) "Not available" else "${fmtNumber(v)}%"
+
+    fun median(values: List<Double>): Double {
+        val s = values.sorted()
+        if (s.isEmpty()) return 0.0
+        val n = s.size
+        return if (n % 2 == 1) s[n / 2] else (s[n / 2 - 1] + s[n / 2]) / 2.0
+    }
+
+    fun computeHealth(
+        s: Snapshot, readings: List<Reading>, sessions: List<ChargeSession>,
+        capResults: List<CapResult>, originalOverride: Int? = null
+    ): HealthResult {
+        val original = (if ((originalOverride ?: 0) > 0) originalOverride else s.capacityMah)?.toDouble()?.takeIf { it > 0 }
+        val rawMethods = mutableListOf<Pair<String, Pair<Double, Double>>>() // name to (weight, capacity)
+        s.chip.fullMah?.let { full ->
+            rawMethods.add("Battery Chip" to (4.0 to full.toDouble()))
+        }
+        if (s.chip.fullMah == null && s.chip.soh != null && original != null) {
+            rawMethods.add("Battery Chip" to (4.0 to original * s.chip.soh / 100.0))
+        }
+        val recentReadings = readings.sortedBy { it.ts }.takeLast(7).map { it.mah.toDouble() }.filter { it in 500.0..30000.0 }
+        if (recentReadings.isNotEmpty()) {
+            rawMethods.add("Full-Charge Readings" to (3.0 to median(recentReadings)))
+        }
+        val chargeEstimates = sessions.sortedByDescending { it.end }.mapNotNull { it.capacityMah?.toDouble() }
+            .filter { it in 500.0..30000.0 }.take(5)
+        if (chargeEstimates.isNotEmpty()) {
+            rawMethods.add("Charging Estimates" to (2.0 to median(chargeEstimates)))
+        }
+        val dischargeEst = capResults.sortedByDescending { it.t }.firstOrNull { it.capacityMah in 500..30000 }?.capacityMah
+        if (dischargeEst != null) {
+            rawMethods.add("Discharge Test" to (2.0 to dischargeEst.toDouble()))
+        }
+
+        val notes = mapOf(
+            "Battery Chip" to "charge_full · direct reading",
+            "Full-Charge Readings" to "Median of ${recentReadings.size} saved readings",
+            "Charging Estimates" to "Last ${chargeEstimates.size} valid session${if (chargeEstimates.size == 1) "" else "s"} · ≥60% delta",
+            "Discharge Test" to "Saved full-discharge result"
+        )
+
+        if (rawMethods.isNotEmpty() && original != null) {
+            val top = rawMethods.maxByOrNull { it.second.first }!!
+            val directBest = top.first == "Battery Chip" || top.first == "Full-Charge Readings"
+            val topCap = top.second.second
+            var excludedCount = 0
+            val methods = rawMethods.map { (name, wp) ->
+                val (weight, cap) = wp
+                val off = abs(cap - topCap) / topCap * 100.0
+                val excluded = directBest && name != top.first && off > 6.0
+                if (excluded) excludedCount++
+                HealthMethod(
+                    name = name, weight = weight, capacityMah = cap,
+                    note = if (excluded) "Not counted: ${fmtNumber(off)}% off the direct measurement" else notes[name].orEmpty(),
+                    included = !excluded, offPercent = off
+                )
+            }
+            val included = methods.filter { it.included }
+            val weightedCap = included.sumOf { it.weight * it.capacityMah } / included.sumOf { it.weight }
+            val health = weightedCap * 100.0 / original
+            val healthValues = included.map { it.capacityMah * 100.0 / original }
+            val rounded = health.roundToInt()
+            val agree = healthValues.count { abs(it - rounded) <= 3.0 }
+            val spread = (healthValues.maxOrNull() ?: 0.0) - (healthValues.minOrNull() ?: 0.0)
+            val confidence = when {
+                included.size == 1 -> "Low Confidence · 1 Method"
+                spread > 6.0 -> "Methods Disagree · Check Again After More Charges"
+                agree >= 3 -> "High Confidence"
+                agree == 2 -> "Good Confidence · 2 Methods Agree"
+                else -> "Medium Confidence"
+            }
+            return HealthResult(
+                healthPct = health, capacityMah = weightedCap, originalMah = original,
+                title = "Real Health · Combined Result", confidence = confidence,
+                methods = methods, direct = false, estimate = false, tooLow = false,
+                excludedCount = excludedCount
+            )
+        }
+
+        // No combined methods: fall back to direct/estimate from counter.
+        val counter = s.counterMah
+        val level = s.level
+        if (original == null || counter == null || level == null) {
+            return HealthResult(
+                null, null, original, title = if (level != null && level < 50) "Charge to 100% to measure" else "Real Health",
+                confidence = "", methods = emptyList(), tooLow = level != null && level < 50
+            )
+        }
+        return when {
+            level >= 100 -> {
+                val health = counter * 100.0 / original
+                HealthResult(
+                    health, counter.toDouble(), original, "Latest Full Charge",
+                    "Measured at 100%", emptyList(), direct = true
+                )
+            }
+            level >= 50 -> {
+                val est = round(counter * 100.0 / level)
+                val health = est * 100.0 / original
+                HealthResult(
+                    health, est, original, "Estimate from $level%",
+                    "Estimated below 100%", emptyList(), estimate = true
+                )
+            }
+            else -> HealthResult(
+                null, null, original, "Charge to 100% to measure", "", emptyList(), tooLow = true
+            )
+        }
+    }
+
+    fun careScore(sessions: List<ChargeSession>, prefs: Prefs, now: Long = System.currentTimeMillis()): CareScore {
+        val windowStart = now - 14L * 86_400_000L
+        val recent = sessions.filter { it.end in windowStart..now }
+        if (recent.size < 3) {
+            return CareScore(null, "Not enough data", recent.size, emptyList())
+        }
+        val n = recent.size.toDouble()
+        val to100 = recent.count { it.endLevel > 95 } / n * 25.0
+        val heat = recent.count { it.maxTemp >= 40.0 } / n * 20.0
+        val lowStart = recent.count { it.startLevel <= 10 } / n * 15.0
+        val overnight = recent.count { s ->
+            val cal = Calendar.getInstance().apply { timeInMillis = s.start }
+            val startMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            val totalMin = (s.durationMs / 60000).toInt()
+            val endMin = startMin + totalMin
+            // Covers 01:00–04:59 (60..299) within the last 24h span.
+            s.durationMs >= 3 * 3_600_000L && startMin <= 299 && endMin >= 60 && (startMin <= 60 || endMin >= 299)
+        } / n * 15.0
+        // Plugged at 100% over last 7 days, accumulated by the monitor.
+        var fullMs = 0L
+        val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        for (i in 0 until 7) {
+            val c = Calendar.getInstance().apply { timeInMillis = now - i * 86_400_000L }
+            fullMs += prefs.getLong("full_ms_${dayFmt.format(c.time)}", 0L)
+        }
+        val timeAt100 = (fullMs / 3_600_000.0 / 7.0 * 6.0).coerceIn(0.0, 25.0)
+        val totalDeduction = to100 + timeAt100 + heat + lowStart + overnight
+        val score = (100.0 - totalDeduction).coerceIn(0.0, 100.0).roundToInt()
+        val label = when {
+            score >= 85 -> "Great Habits"
+            score >= 70 -> "Good Habits"
+            score >= 50 -> "Could Be Better"
+            else -> "Hard On The Battery"
+        }
+        val habits = listOf(
+            Habit("Charging To 100%", 25.0 - to100, 25.0, "${recent.count { it.endLevel > 95 }} of ${recent.size} charges ended above 95%"),
+            Habit("Time At 100%", 25.0 - timeAt100, 25.0, "Average ${fmtNumber(fullMs / 3_600_000.0 / 7.0)} h/day plugged at 100%"),
+            Habit("Heat While Charging", 20.0 - heat, 20.0, "${recent.count { it.maxTemp >= 40.0 }} of ${recent.size} charges reached 40°C or more"),
+            Habit("Starting At 10% Or Less", 15.0 - lowStart, 15.0, "${recent.count { it.startLevel <= 10 }} of ${recent.size} charges started at 10% or less"),
+            Habit("Long Overnight Charging", 15.0 - overnight, 15.0, "${recent.count { s -> s.durationMs >= 3 * 3_600_000L }} of ${recent.size} charges lasted 3 h or more")
+        )
+        return CareScore(score, label, recent.size, habits)
+    }
+
+    data class WearEstimate(
+        val available: Boolean, val cycleBased: Boolean = false,
+        val lostPer100: Double? = null, val cyclesTo80: Double? = null,
+        val lostPerMonth: Double? = null, val monthsTo80: Double? = null,
+        val message: String = ""
+    )
+
+    fun wearEstimate(healthPct: Double?, cycles: Int?, readings: List<Reading>): WearEstimate {
+        if (healthPct == null) return WearEstimate(false, message = "Needs a health reading first.")
+        if (cycles != null && cycles >= 20 && healthPct < 100) {
+            val lostPer100 = (100.0 - healthPct) / cycles * 100.0
+            val cyclesTo80 = if (healthPct > 80 && lostPer100 > 0) (healthPct - 80.0) / (lostPer100 / 100.0) else null
+            return WearEstimate(true, true, lostPer100 = lostPer100, cyclesTo80 = cyclesTo80)
+        }
+        if (readings.size >= 3) {
+            val sorted = readings.sortedBy { it.ts }
+            val first = sorted.first()
+            val last = sorted.last()
+            val spanMs = last.ts - first.ts
+            if (spanMs > 14L * 86_400_000L) {
+                val firstHealth = first.mah * 100.0 / (last.mah.coerceAtLeast(1)) // placeholder; regression uses health slope
+                // Linear regression of reading mAh over time (days) to see capacity drop.
+                val x0 = first.ts
+                val xs = sorted.map { (it.ts - x0) / 86_400_000.0 }
+                val ys = sorted.map { it.mah.toDouble() }
+                val n = xs.size.toDouble()
+                val mx = xs.sum() / n; val my = ys.sum() / n
+                val denom = xs.sumOf { (it - mx) * (it - mx) }
+                val slopePerDay = if (denom > 0) xs.zip(ys).sumOf { (x, y) -> (x - mx) * (y - my) } / denom else 0.0
+                if (slopePerDay < 0) {
+                    val firstCap = xs.first() * slopePerDay + (my - slopePerDay * mx)
+                    val lostPerMonth = -slopePerDay * 30.0 / (firstCap.coerceAtLeast(1.0)) * 100.0
+                    val monthsTo80 = if (healthPct > 80 && lostPerMonth > 0) (healthPct - 80.0) / lostPerMonth else null
+                    return WearEstimate(true, false, lostPerMonth = lostPerMonth, monthsTo80 = monthsTo80)
+                }
+            }
+        }
+        return WearEstimate(false, message = "Needs at least 20 charge cycles, or full-charge readings over two weeks.")
+    }
+
+    /** Minutes-from-now estimate integrating level-based charge slowdown. */
+    fun chargeEtaMs(s: Snapshot, session: ChargeSession?, target: Int = 100, capacityMah: Int? = s.capacityMah): Long? {
+        val level = s.level ?: return null
+        if (level >= target) return 0L
+        var ratePctPerMin: Double? = null
+        if (session != null && session.samples.size >= 2) {
+            val cutoff = s.ts - 3 * 60_000L
+            val recent = session.samples.filter { it.t >= cutoff }
+            if (recent.size >= 2) {
+                val first = recent.first(); val last = recent.last()
+                val dtMin = (last.t - first.t) / 60_000.0
+                if (dtMin >= 0.5 && last.level > first.level) {
+                    ratePctPerMin = (last.level - first.level) / dtMin
+                }
+            }
+        }
+        if (ratePctPerMin == null) {
+            val cap = capacityMah
+            val cur = s.currentMa?.let { abs(it) }
+            if (cap != null && cap > 0 && cur != null && cur > 50) {
+                ratePctPerMin = cur / cap * 100.0 / 60.0
+            }
+        }
+        val rate = ratePctPerMin?.takeIf { it > 0.001 } ?: return null
+        // Level-based taper curve matching the battery inventory spec.
+        var minutes = 0.0
+        for (pct in level until target) {
+            val factor = when {
+                pct < 80 -> 1.0
+                pct < 90 -> 0.6
+                pct < 95 -> 0.35
+                else -> 0.2
+            }
+            minutes += 1.0 / (rate * factor)
+        }
+        return (minutes * 60_000).toLong()
+    }
+
+    fun heatInfo(tempC: Double?, thermalStatus: Int): Pair<String, String> {
+        val t = tempC
+        val (label, detail) = when {
+            thermalStatus >= 4 || (t != null && t >= 45.0) -> "Too Hot" to "Phone is very hot. Let it cool down."
+            thermalStatus == 3 || (t != null && t >= 42.0) -> "Hot" to "Phone heat level: slowing down."
+            thermalStatus == 2 || (t != null && t >= 40.0) -> "Warm" to "Phone is warm. Avoid heavy use while charging."
+            thermalStatus == 1 || (t != null && t >= 38.0) -> "Slightly Warm" to "Battery is a little warm."
+            else -> "Normal" to "Temperature is in the normal range."
+        }
+        return label to detail
+    }
+
+    fun thermalStatus(context: Context): Int = try {
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+    } catch (_: Throwable) { 0 }
+}
