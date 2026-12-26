@@ -3,8 +3,14 @@ package `in`.xd.batteryHealth
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -13,6 +19,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -41,8 +49,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,14 +82,24 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -87,17 +107,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.graphics.shapes.CornerRounding
+import androidx.graphics.shapes.RoundedPolygon
+import androidx.graphics.shapes.star
+import androidx.graphics.shapes.toPath
+import kotlin.math.roundToInt
 
 val CardShape = RoundedCornerShape(26.dp)
 val BigCardShape = RoundedCornerShape(32.dp)
 val PillShape = RoundedCornerShape(999.dp)
 
-/** Iconic Android 16 / M3 Expressive grouped-item corner radii. */
-fun groupedItemShape(index: Int, count: Int, outer: Dp = 24.dp, inner: Dp = 6.dp): Shape = when {
-    count <= 1 -> RoundedCornerShape(outer)
-    index == 0 -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = inner, bottomEnd = inner)
-    index == count - 1 -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = outer, bottomEnd = outer)
-    else -> RoundedCornerShape(inner)
+/** Iconic Android 16 / M3 Expressive grouped-item corner radii with optional join() flattening. */
+fun groupedItemShape(
+    index: Int,
+    count: Int,
+    outer: Dp = 24.dp,
+    inner: Dp = 6.dp,
+    openTop: Boolean = false,
+    openBottom: Boolean = false
+): Shape {
+    val top = if (openTop) 0.dp else if (count <= 1 || index == 0) outer else inner
+    val bottom = if (openBottom) 0.dp else if (count <= 1 || index == count - 1) outer else inner
+    return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
 }
 
 @Composable
@@ -140,12 +171,16 @@ fun AppHero(
     container: Color = MaterialTheme.colorScheme.primaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
     accentGlow: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+    ambientCookie: Boolean = true,
     sharedKey: String? = null,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val corner by animateDpAsState(if (pressed && onClick != null) 24.dp else 32.dp, ExpressiveMotion.spatialFast(), label = "hero-corner")
+    val heroShape = RoundedCornerShape(corner)
     val scaleMod = if (onClick != null) Modifier.expressivePressScale(interaction, 0.975f) else Modifier
     val brush = Brush.linearGradient(
         colors = listOf(container, androidx.compose.ui.graphics.lerp(container, accentGlow.copy(alpha = 1f), 0.12f))
@@ -156,20 +191,55 @@ fun AppHero(
             onClick()
         }
     } else Modifier
+    val cookiePoly = remember {
+        RoundedPolygon.star(
+            numVerticesPerRadius = 9,
+            radius = 1f,
+            innerRadius = 0.89f,
+            rounding = CornerRounding(radius = 0.24f)
+        )
+    }
+    val rot = if (ambientCookie) {
+        val inf = rememberInfiniteTransition(label = "hero-cookie-rot")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(48_000, easing = LinearEasing)),
+            label = "deg"
+        ).value
+    } else 0f
+
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .sharedCardBounds(sharedKey)
             .then(scaleMod)
-            .clip(BigCardShape)
+            .clip(heroShape)
             .background(brush)
-            .border(1.dp, contentColor.copy(alpha = 0.08f), BigCardShape)
+            .border(1.dp, contentColor.copy(alpha = 0.08f), heroShape)
             .then(clickMod),
-        shape = BigCardShape,
+        shape = heroShape,
         color = Color.Transparent,
         contentColor = contentColor
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), content = content)
+        Box(Modifier.fillMaxWidth()) {
+            if (ambientCookie) {
+                Canvas(Modifier.matchParentSize()) {
+                    val radius = 112.dp.toPx()
+                    val cx = size.width - 28.dp.toPx()
+                    val cy = 22.dp.toPx()
+                    val path = cookiePoly.toPath().asComposePath()
+                    val matrix = Matrix().apply {
+                        translate(cx, cy)
+                        rotateZ(rot)
+                        scale(radius, radius)
+                    }
+                    path.transform(matrix)
+                    drawPath(path, color = contentColor.copy(alpha = 0.065f))
+                }
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp), content = content)
+        }
     }
 }
 
@@ -967,5 +1037,420 @@ fun SplitBar(parts: List<Pair<Float, Color>>, modifier: Modifier = Modifier, hei
                 Box(Modifier.weight(animWeight).fillMaxHeight().clip(PillShape).background(color))
             }
         }
+    }
+}
+
+/**
+ * AccuBattery-inspired 0%..100% session level range bar:
+ * muted full track, soft tinted trail to start, vivid active span across the session.
+ */
+@Composable
+fun SessionRangeBar(
+    fromPct: Int,
+    toPct: Int,
+    color: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 6.dp
+) {
+    val lo = minOf(fromPct, toPct).coerceIn(0, 100) / 100f
+    val hi = maxOf(fromPct, toPct).coerceIn(0, 100) / 100f
+    val animLo by animateFloatAsState(lo, ExpressiveMotion.spatialDefault(), label = "range-lo")
+    val animHi by animateFloatAsState(hi, ExpressiveMotion.spatialDefault(), label = "range-hi")
+    val trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+    Canvas(modifier.fillMaxWidth().height(height)) {
+        val h = size.height
+        val w = size.width
+        val cr = CornerRadius(h / 2f, h / 2f)
+        // Base 0..100 track
+        drawRoundRect(trackColor, Offset.Zero, Size(w, h), cr)
+        // Soft trail leading up to the session start
+        if (animLo > 0.005f) {
+            drawRoundRect(color.copy(alpha = 0.22f), Offset.Zero, Size((w * animLo + h * 0.5f).coerceAtMost(w), h), cr)
+        }
+        // Active session span
+        val startX = w * animLo
+        val spanW = ((w * animHi) - startX).coerceAtLeast(h)
+        drawRoundRect(color, Offset(startX.coerceAtMost(w - spanW), 0f), Size(spanW.coerceAtMost(w), h), cr)
+    }
+}
+
+/**
+ * Thick M3 Expressive split-track slider inspired by ColorOS Enhancer's M3Slider + preset chips below.
+ * Features thinning thumb grip (4dp -> 2dp on touch), adaptive inner/outer icon, stop dot & haptic ticks.
+ */
+@Composable
+fun ExpressiveSliderRow(
+    label: String,
+    value: Int,
+    range: IntRange,
+    presets: List<Int>,
+    format: (Int) -> String,
+    onValueChange: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    onAccentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    trackColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    onTrackColor: Color = MaterialTheme.colorScheme.onSecondaryContainer
+) {
+    val haptic = LocalHapticFeedback.current
+    var dragging by remember { mutableStateOf(false) }
+    var draft by remember(value) { mutableStateOf(value) }
+    val shownValue = if (dragging) draft else value
+    val min = range.first
+    val max = range.last.coerceAtLeast(min + 1)
+    val targetFrac = ((shownValue - min).toFloat() / (max - min)).coerceIn(0f, 1f)
+    val animFrac by animateFloatAsState(
+        targetValue = targetFrac,
+        animationSpec = if (dragging) ExpressiveMotion.effectsDefault() else ExpressiveMotion.screenTween(320),
+        label = "slider-pos"
+    )
+    val gripWidthDp by animateDpAsState(
+        targetValue = if (dragging) 2.dp else 4.dp,
+        animationSpec = ExpressiveMotion.effectsTween(180),
+        label = "slider-grip"
+    )
+
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Surface(
+                shape = PillShape,
+                color = accentColor.copy(alpha = 0.14f),
+                contentColor = accentColor
+            ) {
+                Text(
+                    format(shownValue),
+                    style = MaterialTheme.typography.labelLarge.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .semantics {
+                    progressBarRangeInfo = ProgressBarRangeInfo(shownValue.toFloat(), min.toFloat()..max.toFloat())
+                    if (enabled) {
+                        setProgress { target ->
+                            val clamped = target.roundToInt().coerceIn(min, max)
+                            onValueChange(clamped)
+                            true
+                        }
+                    }
+                }
+                .pointerInput(enabled, min, max) {
+                    if (!enabled) return@pointerInput
+                    detectTapGestures { pos ->
+                        val frac = ((pos.x - 4.dp.toPx()) / (size.width - 8.dp.toPx()).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val picked = (min + (frac * (max - min)).roundToInt()).coerceIn(min, max)
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        draft = picked
+                        onValueChange(picked)
+                    }
+                }
+                .pointerInput(enabled, min, max) {
+                    if (!enabled) return@pointerInput
+                    var lastBucket = -1
+                    detectHorizontalDragGestures(
+                        onDragStart = { pos ->
+                            dragging = true
+                            val frac = ((pos.x - 4.dp.toPx()) / (size.width - 8.dp.toPx()).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            draft = (min + (frac * (max - min)).roundToInt()).coerceIn(min, max)
+                            lastBucket = ((draft - min) * 20) / (max - min)
+                        },
+                        onDragEnd = {
+                            dragging = false
+                            onValueChange(draft)
+                        },
+                        onDragCancel = {
+                            dragging = false
+                            draft = value
+                        }
+                    ) { change, _ ->
+                        change.consume()
+                        val frac = ((change.position.x - 4.dp.toPx()) / (size.width - 8.dp.toPx()).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val next = (min + (frac * (max - min)).roundToInt()).coerceIn(min, max)
+                        if (next != draft) {
+                            draft = next
+                            val bucket = ((next - min) * 20) / (max - min)
+                            if (bucket != lastBucket) {
+                                lastBucket = bucket
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            val edgePad = 4.dp
+            val totalWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { maxWidth.toPx() }
+            val edgePx = with(androidx.compose.ui.platform.LocalDensity.current) { edgePad.toPx() }
+            val thumbX = edgePx + (totalWidthPx - edgePx * 2f) * animFrac
+            val gapPx = with(androidx.compose.ui.platform.LocalDensity.current) { 5.dp.toPx() }
+            val activeEnd = (thumbX - gapPx).coerceAtLeast(0f)
+            val iconFitsInside = activeEnd >= with(androidx.compose.ui.platform.LocalDensity.current) { 42.dp.toPx() }
+
+            Canvas(Modifier.fillMaxSize()) {
+                val trackH = 36.dp.toPx()
+                val topY = (size.height - trackH) / 2f
+                val outerR = 14.dp.toPx()
+                val innerR = 4.dp.toPx()
+
+                fun drawSplitSegment(left: Float, right: Float, leftR: Float, rightR: Float, color: Color) {
+                    val segW = right - left
+                    if (segW <= 1f) return
+                    val maxR = minOf(segW / 2f, trackH / 2f)
+                    val lr = minOf(leftR, maxR)
+                    val rr = minOf(rightR, maxR)
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        addRoundRect(
+                            androidx.compose.ui.geometry.RoundRect(
+                                left = left,
+                                top = topY,
+                                right = right,
+                                bottom = topY + trackH,
+                                topLeftCornerRadius = CornerRadius(lr, lr),
+                                topRightCornerRadius = CornerRadius(rr, rr),
+                                bottomRightCornerRadius = CornerRadius(rr, rr),
+                                bottomLeftCornerRadius = CornerRadius(lr, lr)
+                            )
+                        )
+                    }
+                    drawPath(path, color)
+                }
+
+                // Active filled bar
+                drawSplitSegment(0f, activeEnd, outerR, innerR, accentColor)
+
+                // Inactive bar + stop dot
+                val inactiveStart = thumbX + gapPx
+                if (inactiveStart < size.width - 1f) {
+                    drawSplitSegment(inactiveStart, size.width, innerR, outerR, trackColor)
+                    val stopX = size.width - 12.dp.toPx()
+                    if (stopX - 3.dp.toPx() > inactiveStart + 4.dp.toPx()) {
+                        drawCircle(onTrackColor.copy(alpha = 0.72f), radius = 2.4.dp.toPx(), center = Offset(stopX, size.height / 2f))
+                    }
+                }
+
+                // Thinning vertical pill grip thumb
+                val gripW = gripWidthDp.toPx()
+                drawRoundRect(
+                    color = accentColor,
+                    topLeft = Offset(thumbX - gripW / 2f, 2.dp.toPx()),
+                    size = Size(gripW, size.height - 4.dp.toPx()),
+                    cornerRadius = CornerRadius(gripW / 2f, gripW / 2f)
+                )
+            }
+
+            if (icon != null) {
+                val iconOffsetDp = with(androidx.compose.ui.platform.LocalDensity.current) {
+                    if (iconFitsInside) 10.dp else (thumbX + gapPx + 8.dp.toPx()).toDp()
+                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (iconFitsInside) onAccentColor else onTrackColor,
+                    modifier = Modifier.offset(x = iconOffsetDp).size(18.dp)
+                )
+            }
+        }
+
+        if (presets.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                presets.forEach { preset ->
+                    val selected = shownValue == preset
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val chipRadius by animateDpAsState(
+                        targetValue = when {
+                            pressed -> 8.dp
+                            selected -> 20.dp
+                            else -> 12.dp
+                        },
+                        animationSpec = ExpressiveMotion.spatialFast(),
+                        label = "preset-r-$preset"
+                    )
+                    val bg by animateColorAsState(
+                        if (selected) accentColor else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        animationSpec = ExpressiveMotion.effectsDefault(),
+                        label = "preset-bg-$preset"
+                    )
+                    val fg by animateColorAsState(
+                        if (selected) onAccentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        animationSpec = ExpressiveMotion.effectsDefault(),
+                        label = "preset-fg-$preset"
+                    )
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(chipRadius))
+                            .background(bg)
+                            .clickable(interactionSource = interaction, indication = ripple()) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                draft = preset
+                                onValueChange(preset)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            format(preset),
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = fg,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Grouped alert toggle card that expands directly underneath with join()-flattened touching corners
+ * revealing an ExpressiveSliderRow + quick preset chips when enabled.
+ */
+@Composable
+fun ExpandableAlertTile(
+    title: String,
+    subtitle: String,
+    index: Int,
+    count: Int,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    sliderLabel: String,
+    value: Int,
+    range: IntRange,
+    presets: List<Int>,
+    format: (Int) -> String,
+    onValueChange: (Int) -> Unit,
+    icon: ImageVector,
+    iconBg: Color,
+    iconTint: Color,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    onAccentColor: Color = MaterialTheme.colorScheme.onPrimary
+) {
+    val headShape = groupedItemShape(index, count, openBottom = checked)
+    val tailShape = groupedItemShape(index, count, openTop = true)
+    Column(Modifier.fillMaxWidth()) {
+        GroupedToggleTile(
+            title = title,
+            subtitle = subtitle,
+            shape = headShape,
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            icon = icon,
+            iconBg = iconBg,
+            iconTint = iconTint
+        )
+        AnimatedVisibility(
+            visible = checked,
+            enter = expandVertically(ExpressiveMotion.screenTween(350)) + fadeIn(ExpressiveMotion.effectsTween(220)),
+            exit = shrinkVertically(ExpressiveMotion.screenTween(260)) + fadeOut(ExpressiveMotion.effectsTween(140))
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(tailShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp)
+            ) {
+                Column {
+                    DividerLine()
+                    Spacer(Modifier.height(12.dp))
+                    ExpressiveSliderRow(
+                        label = sliderLabel,
+                        value = value,
+                        range = range,
+                        presets = presets,
+                        format = format,
+                        onValueChange = onValueChange,
+                        icon = icon,
+                        accentColor = accentColor,
+                        onAccentColor = onAccentColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Pill month selector with prev/next buttons and modal bottom-sheet picker. */
+@Composable
+fun MonthPickerBar(
+    months: List<Pair<Long, String>>, // monthStartMs to detail label ("6 charges")
+    selectedMonthMs: Long,
+    onSelect: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var openSheet by remember { mutableStateOf(false) }
+    val idx = months.indexOfFirst { it.first == selectedMonthMs }.coerceAtLeast(0)
+    val canEarlier = idx < months.lastIndex
+    val canLater = idx > 0
+    val current = months.getOrNull(idx) ?: return
+
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Surface(
+            shape = PillShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .clip(PillShape)
+                .clickable { openSheet = true }
+        ) {
+            Row(
+                Modifier.padding(start = 16.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    Calc.fmtMonthYear(current.first),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(Icons.Rounded.ExpandMore, contentDescription = "Choose month", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            current.second,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+            maxLines = 1
+        )
+        TonalIconButton(
+            Icons.Rounded.ChevronLeft,
+            "Earlier month",
+            onClick = { if (canEarlier) onSelect(months[idx + 1].first) },
+            containerColor = if (canEarlier) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = if (canEarlier) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+        )
+        Spacer(Modifier.width(6.dp))
+        TonalIconButton(
+            Icons.Rounded.ChevronRight,
+            "Later month",
+            onClick = { if (canLater) onSelect(months[idx - 1].first) },
+            containerColor = if (canLater) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = if (canLater) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+        )
+    }
+
+    if (openSheet) {
+        ChoiceDialog(
+            title = "Choose a month",
+            options = months.map { "${Calc.fmtMonthYear(it.first)}  ·  ${it.second}" },
+            selectedIndex = idx,
+            onSelect = { onSelect(months[it].first) },
+            onDismiss = { openSheet = false }
+        )
     }
 }

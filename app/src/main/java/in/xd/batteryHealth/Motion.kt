@@ -5,6 +5,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -46,8 +47,17 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-/** Tuned Material 3 Expressive spring physics specs. */
+/** Tuned Material 3 Expressive spring physics specs & exact cubic-bezier curves. */
 object ExpressiveMotion {
+    val FastSpatialEasing = CubicBezierEasing(0.42f, 1.67f, 0.21f, 0.9f)
+    val SpatialEasing = CubicBezierEasing(0.38f, 1.21f, 0.22f, 1.0f)
+    val ScreenEasing = CubicBezierEasing(0.27f, 1.06f, 0.18f, 1.0f)
+    val EffectsEasing = CubicBezierEasing(0.34f, 0.8f, 0.34f, 1.0f)
+
+    const val EffectsMs = 200
+    const val FastSpatialMs = 350
+    const val SpatialMs = 500
+
     fun <T> spatialFast() = spring<T>(
         dampingRatio = 0.72f,
         stiffness = 620f
@@ -67,6 +77,48 @@ object ExpressiveMotion {
         dampingRatio = Spring.DampingRatioNoBouncy,
         stiffness = 900f
     )
+
+    fun <T> screenTween(durationMs: Int = 420) = tween<T>(durationMs, easing = ScreenEasing)
+    fun <T> effectsTween(durationMs: Int = EffectsMs) = tween<T>(durationMs, easing = EffectsEasing)
+}
+
+private val NUMBER_TOKEN_REGEX = Regex("[0-9.,+\\-–]+")
+
+/** Replaces numbers with `#` so ticking digits don't re-trigger full text crossfades. */
+fun wordingKey(text: String): String = text.replace(NUMBER_TOKEN_REGEX, "#")
+
+/**
+ * Crossfades smoothly ONLY when the wording structure changes; live digit updates
+ * swap immediately in place with tabular numerals to eliminate distracting flicker.
+ */
+@Composable
+fun StableSwapText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    fontWeight: FontWeight? = null,
+    maxLines: Int = 2
+) {
+    val key = remember(text) { wordingKey(text) }
+    AnimatedContent(
+        targetState = key,
+        modifier = modifier,
+        transitionSpec = {
+            fadeIn(ExpressiveMotion.effectsTween(220))
+                .togetherWith(fadeOut(ExpressiveMotion.effectsTween(140)))
+                .using(SizeTransform(clip = false))
+        },
+        label = "stable-swap"
+    ) { _ ->
+        Text(
+            text = text,
+            style = style.tabular(),
+            color = color,
+            fontWeight = fontWeight,
+            maxLines = maxLines
+        )
+    }
 }
 
 /** Smooth scale-squish micro-interaction bound to a MutableInteractionSource. */
