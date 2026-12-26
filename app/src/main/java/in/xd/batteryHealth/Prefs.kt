@@ -9,6 +9,9 @@ class Prefs(context: Context) {
     var theme: Int
         get() = sp.getInt("theme", 0)
         set(v) = sp.edit().putInt("theme", v).apply()
+    var showNavLabels: Boolean
+        get() = sp.getBoolean("show_nav_labels", true)
+        set(v) = sp.edit().putBoolean("show_nav_labels", v).apply()
     var setupDone: Boolean
         get() = sp.getBoolean("setup_done", false)
         set(v) = sp.edit().putBoolean("setup_done", v).apply()

@@ -91,10 +91,24 @@ data class Reading(val ts: Long, val mah: Int) {
     }
 }
 
-data class Sample(val t: Long, val level: Int, val watts: Double, val tempC: Double, val counterMah: Int) {
-    fun toJson(): JSONArray = JSONArray().put(t).put(level).put(watts).put(tempC).put(counterMah)
+data class Sample(
+    val t: Long,
+    val level: Int,
+    val watts: Double,
+    val tempC: Double,
+    val counterMah: Int,
+    val highW: Double = watts
+) {
+    val isCharging: Boolean get() = maxOf(watts, highW) >= 0.5
+    fun toJson(): JSONArray = JSONArray().put(t).put(level).put(watts).put(tempC).put(counterMah).let { a ->
+        if (highW > watts + 0.05) a.put(highW) else a
+    }
     companion object {
-        fun fromJson(a: JSONArray) = Sample(a.optLong(0), a.optInt(1), a.optDouble(2, 0.0), a.optDouble(3, 0.0), a.optInt(4))
+        fun fromJson(a: JSONArray): Sample {
+            val w = a.optDouble(2, 0.0).takeIf { !it.isNaN() } ?: 0.0
+            val hw = a.optDouble(5, w).takeIf { !it.isNaN() } ?: w
+            return Sample(a.optLong(0), a.optInt(1), w, a.optDouble(3, 0.0), a.optInt(4), maxOf(w, hw))
+        }
     }
 }
 
@@ -110,19 +124,35 @@ data class ChargeSession(
     val nW: Int,
     val maxTemp: Double,
     val plug: Int,
-    val samples: List<Sample> = emptyList()
+    val samples: List<Sample> = emptyList(),
+    val firstBoundary: Int = -1,
+    val firstBoundaryUah: Long = 0L,
+    val lastBoundary: Int = -1,
+    val lastBoundaryUah: Long = 0L,
+    val chargingMs: Long = 0L
 ) {
     val durationMs: Long get() = (end - start).coerceAtLeast(0)
+    val effectiveChargingMs: Long get() = if (chargingMs > 0L) chargingMs else durationMs
     val avgW: Double get() = if (nW > 0) sumW / nW else 0.0
     val addedMah: Int get() = (endMah - startMah).coerceAtLeast(0)
+    val boundarySpan: Int
+        get() = if (firstBoundary >= 0 && lastBoundary > firstBoundary) lastBoundary - firstBoundary else 0
+    val capacitySpan: Int
+        get() = if (boundarySpan >= 15) boundarySpan else (endLevel - startLevel).coerceAtLeast(0)
     val capacityMah: Int?
         get() {
-            val dl = endLevel - startLevel
-            if (dl < 60) return null
+            // Prefer exact integer-% boundary chargeCounter deltas (ColorOS Enhancer method: >=15% span & >=20% charge).
+            val gain = (endLevel - startLevel).coerceAtLeast(0)
+            if (boundarySpan >= 15 && maxOf(boundarySpan, gain) >= 20 && lastBoundaryUah > firstBoundaryUah && firstBoundaryUah > 0L) {
+                val cap = ((lastBoundaryUah - firstBoundaryUah) / 10.0) / boundarySpan.toDouble()
+                if (cap in 500.0..30_000.0) return cap.roundToInt()
+            }
+            // Legacy fallback for older sessions saved before boundary tracking.
+            if (gain < 60) return null
             val dm = endMah - startMah
             val raw = if (dm > 0) dm.toDouble() else addedMahFallback()
-            val cap = raw * 100.0 / dl
-            return if (cap in 500.0..30000.0) cap.roundToInt() else null
+            val cap = raw * 100.0 / gain
+            return if (cap in 500.0..30_000.0) cap.roundToInt() else null
         }
     private fun addedMahFallback(): Double = (sumW * durationMs / 3_600_000.0) / 4.0
 
@@ -135,9 +165,47 @@ data class ChargeSession(
             .put("sm", startMah).put("em", endMah)
             .put("pw", peakW).put("sw", sumW).put("nw", nW)
             .put("mt", maxTemp).put("pt", plug).put("s", a)
+            .put("fb", firstBoundary).put("fbu", firstBoundaryUah)
+            .put("lb", lastBoundary).put("lbu", lastBoundaryUah)
+            .put("cm", chargingMs)
     }
 
     companion object {
+        /** Smart curve compression preserving peak-watt point & weighting power/level/temp inflections. */
+        fun thinSamples(list: List<Sample>, maxPoints: Int): List<Sample> {
+            if (list.size <= maxPoints || maxPoints < 4) return list
+            val work = list.toMutableList()
+            while (work.size > maxPoints) {
+                var peakIdx = 0
+                for (i in 1 until work.size) {
+                    if (work[i].highW > work[peakIdx].highW) peakIdx = i
+                }
+                var minWeight = Double.MAX_VALUE
+                var removeIdx = 1
+                for (i in 1 until work.lastIndex) {
+                    if (i == peakIdx) continue
+                    val prev = work[i - 1]
+                    val cur = work[i]
+                    val next = work[i + 1]
+                    val spanMs = (next.t - prev.t).coerceAtLeast(1L).toDouble()
+                    val frac = (cur.t - prev.t) / spanMs
+                    val wDiff = abs((cur.watts - prev.watts) - (next.watts - prev.watts) * frac)
+                    val highDiff = ((cur.highW - cur.watts) - maxOf(prev.highW - prev.watts, next.highW - next.watts)).coerceAtLeast(0.0)
+                    val lDiff = abs((cur.level - prev.level) - (next.level - prev.level) * frac)
+                    val tDiff = if (cur.tempC > 0.0 && prev.tempC > 0.0 && next.tempC > 0.0) {
+                        abs((cur.tempC - prev.tempC) - (next.tempC - prev.tempC) * frac) * 2.0
+                    } else 0.0
+                    val weight = (wDiff + highDiff + lDiff + tDiff + 0.05) * (spanMs / 1000.0)
+                    if (weight < minWeight) {
+                        minWeight = weight
+                        removeIdx = i
+                    }
+                }
+                work.removeAt(removeIdx)
+            }
+            return work
+        }
+
         fun fromJson(o: JSONObject): ChargeSession {
             val samples = mutableListOf<Sample>()
             val a = o.optJSONArray("s") ?: JSONArray()
@@ -146,9 +214,23 @@ data class ChargeSession(
                 samples.add(Sample.fromJson(x))
             }
             return ChargeSession(
-                o.optLong("start"), o.optLong("end"), o.optInt("sl"), o.optInt("el"),
-                o.optInt("sm"), o.optInt("em"), o.optDouble("pw", 0.0), o.optDouble("sw", 0.0),
-                o.optInt("nw"), o.optDouble("mt", 0.0), o.optInt("pt", 0), samples
+                start = o.optLong("start"),
+                end = o.optLong("end"),
+                startLevel = o.optInt("sl"),
+                endLevel = o.optInt("el"),
+                startMah = o.optInt("sm"),
+                endMah = o.optInt("em"),
+                peakW = o.optDouble("pw", 0.0),
+                sumW = o.optDouble("sw", 0.0),
+                nW = o.optInt("nw"),
+                maxTemp = o.optDouble("mt", 0.0),
+                plug = o.optInt("pt", 0),
+                samples = samples,
+                firstBoundary = o.optInt("fb", -1),
+                firstBoundaryUah = o.optLong("fbu", 0L),
+                lastBoundary = o.optInt("lb", -1),
+                lastBoundaryUah = o.optLong("lbu", 0L),
+                chargingMs = o.optLong("cm", 0L)
             )
         }
         fun encode(list: List<ChargeSession>): String {
@@ -244,7 +326,9 @@ data class DischargeRecord(
     val startElapsed: Long = 0L,
     val startUptime: Long = 0L,
     val endElapsed: Long = 0L,
-    val endUptime: Long = 0L
+    val endUptime: Long = 0L,
+    val startMah: Int = 0,
+    val usedMah: Int = 0
 ) {
     val levelDrop: Int get() = (startLevel - endLevel).coerceAtLeast(0)
     val complete: Boolean get() = end > 0
@@ -276,6 +360,7 @@ data class DischargeRecord(
         .put("fu", fullUnplug).put("ap", AppUse.encodeList(apps)).put("as", AppUse.encodeList(screenApps))
         .put("son", screenOnNow).put("lsc", lastScreenChangeTs)
         .put("se", startElapsed).put("su", startUptime).put("ee", endElapsed).put("eu", endUptime)
+        .put("sm", startMah).put("um", usedMah)
 
     companion object {
         fun fromJson(o: JSONObject) = DischargeRecord(
@@ -283,7 +368,8 @@ data class DischargeRecord(
             o.optLong("on"), o.optLong("of"), o.optLong("dp"), o.optLong("tm"),
             o.optBoolean("fu"), AppUse.decodeList(o.optJSONArray("ap")), AppUse.decodeList(o.optJSONArray("as")),
             o.optBoolean("son", false), o.optLong("lsc", 0L),
-            o.optLong("se", 0L), o.optLong("su", 0L), o.optLong("ee", 0L), o.optLong("eu", 0L)
+            o.optLong("se", 0L), o.optLong("su", 0L), o.optLong("ee", 0L), o.optLong("eu", 0L),
+            o.optInt("sm", 0), o.optInt("um", 0)
         )
         fun encode(list: List<DischargeRecord>): String {
             val a = JSONArray()
@@ -402,4 +488,21 @@ data class HealthResult(
 data class Habit(val name: String, val earned: Double, val max: Double, val detail: String)
 data class CareScore(val score: Int?, val label: String, val sessionsCount: Int, val habits: List<Habit>, val windowDays: Int = 14) {
     val message: String get() = if (score == null) "Needs at least 3 logged charges (you have $sessionsCount). Keep the Battery Monitor on." else ""
+}
+
+data class MonthSummary(
+    val monthStartMs: Long,
+    val charges: Int,
+    val addedMah: Int,
+    val chargingMs: Long,
+    val avgTempC: Double?,
+    val maxTempC: Double?,
+    val highMs: Long,
+    val targetLevel: Int
+)
+
+/** Unified chronological activity item for AccuBattery-style Usage stream. */
+sealed class ActivityEntry(val sortTs: Long) {
+    data class Charge(val session: ChargeSession, val live: Boolean) : ActivityEntry(session.end.coerceAtLeast(session.start))
+    data class Drain(val record: DischargeRecord, val live: Boolean) : ActivityEntry(if (record.end > 0L) record.end else System.currentTimeMillis())
 }

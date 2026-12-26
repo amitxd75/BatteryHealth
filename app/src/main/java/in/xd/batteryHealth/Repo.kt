@@ -121,7 +121,14 @@ class AppRepo private constructor(context: Context) {
     }
 
     private fun saveSessions(list: List<ChargeSession>) {
-        val trimmed = list.sortedBy { it.end }.takeLast(100)
+        val sorted = list.sortedBy { it.end }.takeLast(120)
+        // Thin older sessions (>30 newest) to 200 inflection-preserving points to keep storage tiny.
+        val keepFullFrom = (sorted.size - 30).coerceAtLeast(0)
+        val trimmed = sorted.mapIndexed { idx, s ->
+            if (idx < keepFullFrom && s.samples.size > 200) s.copy(samples = ChargeSession.thinSamples(s.samples, 200))
+            else if (s.samples.size > 720) s.copy(samples = ChargeSession.thinSamples(s.samples, 720))
+            else s
+        }
         sessions = trimmed
         prefs.sessions = ChargeSession.encode(trimmed)
     }
@@ -218,6 +225,22 @@ class AppRepo private constructor(context: Context) {
         return if (curLevel != null && (sorted.isEmpty() || s.ts - sorted.last().ts >= 5_000L || sorted.last().level != curLevel)) {
             sorted + TimelinePoint(s.ts, curLevel.coerceIn(0, 100), s.charging, lastScreenOn, s.powerW ?: 0.0, s.tempC ?: 0.0)
         } else sorted
+    }
+
+    /** Unified chronological feed mixing charge sessions and discharges (AccuBattery-style Usage stream). */
+    fun activityFeed(limit: Int = 40): List<ActivityEntry> {
+        val items = mutableListOf<ActivityEntry>()
+        val activeS = activeSession?.takeIf { it.end > it.start }
+        if (activeS != null) items.add(ActivityEntry.Charge(activeS, live = true))
+        sessions.forEach { s ->
+            if (activeS == null || s.start != activeS.start) items.add(ActivityEntry.Charge(s, live = false))
+        }
+        val activeD = activeDischarge?.takeIf { it.end == 0L && it.start > 0L }
+        if (activeD != null) items.add(ActivityEntry.Drain(activeD, live = true))
+        discharges.forEach { d ->
+            if (activeD == null || d.start != activeD.start) items.add(ActivityEntry.Drain(d, live = false))
+        }
+        return items.sortedByDescending { it.sortTs }.take(limit)
     }
 
     /** Returns exact screen-on ms using UsageEvents when granted, falling back to monitor-tracked timestamp accumulation. */
@@ -327,27 +350,61 @@ class AppRepo private constructor(context: Context) {
             }
         }
 
-        // 2. Charge session tracking.
+        // 2. Charge session tracking (with 2-min replug resume, boundary delta capture & smart thinning).
         val chargingSession = snap.plugged && snap.status != 4
         if (chargingSession && level != null) {
             val w = snap.powerW ?: 0.0
             val temp = snap.tempC ?: 0.0
             val mah = counter ?: 0
-            val current = activeSession
+            val uah = mah.toLong() * 1000L
+            var current = activeSession
+            // Replug resume: if plugged back in within 2 min at ±1% of last saved session, continue it.
+            if (current == null && sessions.isNotEmpty()) {
+                val newest = sessions.maxByOrNull { it.end }
+                if (newest != null && now >= newest.end && now - newest.end <= 120_000L && abs(level - newest.endLevel) <= 1) {
+                    current = newest
+                    saveSessions(sessions.filterNot { it.start == newest.start })
+                    diag("resumed charge session from ${newest.startLevel}% -> $level%")
+                }
+            }
             if (current == null) {
                 saveActiveSession(ChargeSession(
                     start = now, end = now, startLevel = level, endLevel = level,
                     startMah = mah, endMah = mah, peakW = w, sumW = w, nW = 1, maxTemp = temp,
-                    plug = snap.plug, samples = listOf(Sample(now, level, w, temp, mah))
+                    plug = snap.plug, samples = listOf(Sample(now, level, w, temp, mah, highW = w))
                 ))
             } else {
-                val samples = if (current.samples.isEmpty() || now - current.samples.last().t >= 10_000L) {
-                    (current.samples + Sample(now, level, w, temp, mah)).takeLast(3000)
-                } else current.samples
+                val dtCharge = if (now > current.end && now - current.end <= 600_000L && w >= 0.5) (now - current.end) else 0L
+                val lastSample = current.samples.lastOrNull()
+                val samples = when {
+                    lastSample == null || now - lastSample.t >= 10_000L -> {
+                        val added = current.samples + Sample(now, level, w, temp, mah, highW = w)
+                        if (added.size > 720) ChargeSession.thinSamples(added, 720) else added
+                    }
+                    w > lastSample.highW -> {
+                        current.samples.dropLast(1) + lastSample.copy(highW = w)
+                    }
+                    else -> current.samples
+                }
+                // Record exact integer-% boundary chargeCounter crossings (level == endLevel + 1)
+                var fb = current.firstBoundary
+                var fbu = current.firstBoundaryUah
+                var lb = current.lastBoundary
+                var lbu = current.lastBoundaryUah
+                if (level == current.endLevel + 1 && level >= lb && uah > 0L) {
+                    if (fb < 0) {
+                        fb = level
+                        fbu = uah
+                    }
+                    lb = level
+                    lbu = uah
+                }
                 saveActiveSession(current.copy(
                     end = now, endLevel = level, endMah = if (mah > 0) mah else current.endMah,
                     peakW = max(current.peakW, w), sumW = current.sumW + w, nW = current.nW + 1,
-                    maxTemp = max(current.maxTemp, temp), plug = snap.plug, samples = samples
+                    maxTemp = max(current.maxTemp, temp), plug = snap.plug, samples = samples,
+                    firstBoundary = fb, firstBoundaryUah = fbu, lastBoundary = lb, lastBoundaryUah = lbu,
+                    chargingMs = current.chargingMs + dtCharge
                 ))
             }
         } else if (activeSession != null) {
@@ -359,7 +416,7 @@ class AppRepo private constructor(context: Context) {
             saveActiveSession(null)
         }
 
-        // 3. Discharge tracking (Doze-safe timestamp + elapsed/uptime accounting).
+        // 3. Discharge tracking (Doze-safe timestamp + elapsed/uptime + counter delta accounting).
         if (!snap.plugged && level != null) {
             val active = activeDischarge
             if (active == null) {
@@ -368,7 +425,8 @@ class AppRepo private constructor(context: Context) {
                     screenOnMs = 0L, screenOffMs = 0L, deepSleepMs = 0L, totalMs = 0L,
                     fullUnplug = level >= 100,
                     screenOnNow = screenOn, lastScreenChangeTs = now,
-                    startElapsed = elapsed, startUptime = uptime
+                    startElapsed = elapsed, startUptime = uptime,
+                    startMah = counter ?: 0, usedMah = 0
                 )
                 saveActiveDischarge(rec)
                 prefs.lastUnplugMs = now
@@ -386,6 +444,8 @@ class AppRepo private constructor(context: Context) {
                 val startUp = if (active.startUptime > 0L) active.startUptime else uptime
                 val deep = ((elapsed - startEl) - (uptime - startUp)).coerceAtLeast(0L)
                 val total = (now - active.start).coerceAtLeast(0L)
+                val sm = if (active.startMah > 0) active.startMah else (counter ?: 0)
+                val usedMah = if (sm > 0 && counter != null && counter > 0 && sm >= counter) (sm - counter) else active.usedMah
                 val updated = active.copy(
                     endLevel = level,
                     screenOnMs = nextScreenOnMs,
@@ -395,7 +455,9 @@ class AppRepo private constructor(context: Context) {
                     screenOnNow = screenOn,
                     lastScreenChangeTs = now,
                     startElapsed = startEl,
-                    startUptime = startUp
+                    startUptime = startUp,
+                    startMah = sm,
+                    usedMah = usedMah
                 )
                 saveActiveDischarge(updated)
                 if (now - lastPointsAt >= 60_000L || updated.totalMs == 0L) {
@@ -419,6 +481,9 @@ class AppRepo private constructor(context: Context) {
                 usageScreenOn.coerceAtMost((now - active.start).coerceAtLeast(0L))
             } else flushedOn
             val total = (now - active.start).coerceAtLeast(0L)
+            val finalUsedMah = if (active.startMah > 0 && counter != null && counter > 0 && active.startMah >= counter) {
+                active.startMah - counter
+            } else active.usedMah
             val rec = active.copy(
                 end = now,
                 endLevel = level ?: active.endLevel,
@@ -428,7 +493,8 @@ class AppRepo private constructor(context: Context) {
                 totalMs = total,
                 fullUnplug = active.startLevel >= 100,
                 endElapsed = elapsed,
-                endUptime = uptime
+                endUptime = uptime,
+                usedMah = finalUsedMah
             )
             if (rec.totalMs >= 60_000L || rec.end - rec.start >= 60_000L) {
                 val withApps = rec.copy(
