@@ -1,0 +1,908 @@
+package `in`.xd.batteryHealth
+
+import android.content.Context
+import android.os.PowerManager
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Thermostat
+import androidx.compose.material.icons.automirrored.rounded.TrendingDown
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+@Composable
+fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
+    val s = repo.snapshot
+    val h = repo.health
+    val prefs = repo.prefs
+    val sem = batteryColors
+    val care = repo.care
+    val heat = Calc.heatInfo(s.tempC, repo.thermalStatus)
+    val wear = repo.wear
+    val latestNight = repo.nights.maxByOrNull { it.end }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = Spacing.md)
+            .padding(bottom = Spacing.bottomBarClearance)
+            .navigationBarsPadding()
+    ) {
+        PageHeader(
+            title = "Battery Health",
+            kicker = when {
+                s.full -> "Full · ${s.level ?: 100}%"
+                s.charging -> "Charging · ${s.level ?: 0}%"
+                else -> "Live · ${s.level ?: 0}% ${s.statusLabel}"
+            },
+            liveDot = s.charging || prefs.monitor,
+            liveColor = if (s.charging) sem.charging else sem.healthy,
+            action = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TonalIconButton(Icons.Rounded.Info, "How it's measured", onClick = { open("how") })
+                    TonalIconButton(
+                        Icons.Rounded.Share,
+                        "Share battery health",
+                        onClick = { open("share") },
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        // Signature Expressive Hero with Organic Scalloped Gauge
+        AppHero(
+            modifier = Modifier.staggeredEnter(0),
+            sharedKey = "hero_health",
+            onClick = { open("how") }
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OrganicHealthGauge(
+                    progress = h.healthPct?.let { (it / 100.0).toFloat().coerceIn(0f, 1.05f) },
+                    displayText = h.healthPct?.roundToInt()?.toString() ?: "—",
+                    subtitle = when {
+                        h.healthPct == null -> "No data"
+                        h.direct -> "Direct"
+                        h.estimate -> "Estimate"
+                        else -> "Combined"
+                    },
+                    size = 138.dp,
+                    accentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    charging = s.charging && !s.full
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    if (h.healthPct != null) {
+                        val badge = when {
+                            h.healthPct >= 90 -> "Like New"
+                            h.healthPct >= 80 -> "Healthy"
+                            else -> "Degraded"
+                        }
+                        Pill(
+                            text = badge,
+                            container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
+                            content = MaterialTheme.colorScheme.onPrimaryContainer,
+                            icon = if (h.healthPct >= 80) androidx.compose.material.icons.Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        RollingText(
+                            text = h.capacityInt?.let { "${Calc.fmtInt(it)} mAh" } ?: "— mAh",
+                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GoogleSansDisplay),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            h.originalMah?.let { "of ${Calc.fmtInt(it.roundToInt())} mAh rated" } ?: "Rated unknown",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.76f)
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            h.confidence.ifBlank { if (h.direct) "Measured at 100%" else "From charge counter" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f),
+                            maxLines = 2
+                        )
+                    } else {
+                        Text(
+                            if (h.tooLow) "Charge to 100%" else "Not measured yet",
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            when {
+                                s.counterMah == null -> "No charge counter reported yet. Log a full charge."
+                                h.tooLow -> "At ${s.level}%. Reach 50%+ for an estimate or 100% for exact."
+                                else -> "Keep Monitor on and charge to 100% once."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                        )
+                    }
+                }
+            }
+
+            // Compact inline footer inside hero (replaces extra separate cards!)
+            val footerLeft = when {
+                h.healthPct != null && prefs.settingsPct > 0 -> {
+                    val diff = h.healthPct - prefs.settingsPct
+                    if (abs(diff) <= 0.5) "Matches Phone Settings (${prefs.settingsPct}%)"
+                    else "Settings ${prefs.settingsPct}% · ${if (diff > 0) "+" else "−"}${Calc.fmtNumber(abs(diff))} pts"
+                }
+                h.healthPct != null && !h.direct && prefs.chargeLimit in 1..99 -> "Limit ${prefs.chargeLimit}% · charge to 100% once for exact"
+                h.healthPct != null && h.methods.isNotEmpty() -> "${h.methods.count { it.included }} methods counted · tap to inspect"
+                h.healthPct != null -> "Tap for measurement breakdown"
+                else -> "Tap to view measurement methods"
+            }
+            Spacer(Modifier.height(14.dp))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)))
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    footerLeft,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    maxLines = 1,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                Text(
+                    Calc.fmtTime(s.ts),
+                    style = MaterialTheme.typography.labelSmall.tabular(),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.65f)
+                )
+            }
+        }
+
+        // Bento Row: Battery Care + Temperature
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth().staggeredEnter(1),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            val careAccent = when {
+                care.score == null -> MaterialTheme.colorScheme.primary
+                care.score >= 80 -> sem.healthy
+                care.score >= 60 -> sem.caution
+                else -> sem.critical
+            }
+            MetricCard(
+                label = "Care score",
+                iconVec = Icons.Rounded.Favorite,
+                value = care.score?.toString() ?: "—",
+                unit = if (care.score != null) "/100" else null,
+                sub = if (care.score != null) care.label else "Need ${3 - care.sessionsCount} more charges",
+                accentColor = careAccent,
+                sharedKey = "tile_care",
+                modifier = Modifier.weight(1f),
+                onClick = { open("care") }
+            )
+
+            val tempHot = (s.tempC ?: 0.0) >= 40.0
+            val tempAccent = when {
+                (s.tempC ?: 0.0) >= 43.0 -> sem.critical
+                tempHot -> sem.caution
+                else -> sem.tempCurve
+            }
+            MetricCard(
+                label = "Temperature",
+                iconVec = Icons.Rounded.Thermostat,
+                value = s.tempC?.let { Calc.fmtNumber(it) } ?: "—",
+                unit = if (s.tempC != null) "°C" else null,
+                sub = if (s.tempC != null) heat.first + (repo.cpuTemp?.let { " · CPU ${Calc.fmtNumber(it, 0)}°" } ?: "") else "Unavailable",
+                accentColor = tempAccent,
+                containerColor = if ((s.tempC ?: 0.0) >= 43.0) sem.criticalContainer.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                sharedKey = "tile_temp",
+                modifier = Modifier.weight(1f),
+                onClick = { open("temperature") }
+            )
+        }
+
+        // Inline Health History Sparkline Card (when readings exist)
+        val readings = remember(repo.readings) { repo.readings.sortedBy { it.ts } }
+        if (readings.size >= 2) {
+            Spacer(Modifier.height(12.dp))
+            AppCard(
+                modifier = Modifier.staggeredEnter(2),
+                sharedKey = "tile_history",
+                onClick = { open("history") },
+                padding = PaddingValues(16.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Health trend", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    val diff = readings.last().mah - readings.first().mah
+                    Pill(
+                        "${if (diff >= 0) "+" else "−"}${Calc.fmtInt(abs(diff))} mAh",
+                        container = MaterialTheme.colorScheme.secondaryContainer,
+                        content = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                LineChart(
+                    points = readings.map { it.ts.toFloat() to it.mah.toFloat() },
+                    color = MaterialTheme.colorScheme.primary,
+                    height = 88.dp
+                )
+            }
+        }
+
+        // Grouped Expressive Insights
+        SectionLabel("Insights")
+        GroupedContainer(itemCount = 4, modifier = Modifier.staggeredEnter(3)) { idx, shape ->
+            when (idx) {
+                0 -> GroupedActionTile(
+                    title = "Wear estimate",
+                    subtitle = when {
+                        wear.cycleBased -> "${Calc.fmtNumber(wear.lostPer100 ?: 0.0, 2)}% lost per 100 cycles"
+                        wear.available -> "${Calc.fmtNumber(wear.lostPerMonth ?: 0.0, 2)}% lost per month"
+                        else -> "Needs 20 cycles or 2 weeks of readings"
+                    },
+                    value = when {
+                        wear.cycleBased && wear.cyclesTo80 != null -> "~${wear.cyclesTo80.roundToInt()} cyc"
+                        wear.available && wear.monthsTo80 != null -> "~${wear.monthsTo80.roundToInt()} mo"
+                        else -> null
+                    },
+                    icon = Icons.AutoMirrored.Rounded.TrendingDown,
+                    shape = shape,
+                    sharedKey = "tile_wear",
+                    onClick = { open("wear") }
+                )
+                1 -> GroupedActionTile(
+                    title = "Overnight drain",
+                    subtitle = if (latestNight != null) "${Calc.fmtDurationCompact(latestNight.end - latestNight.start)} · ${Calc.fmtNumber(latestNight.deepSleepPct, 0)}% deep sleep" else "Auto-detects screen-off nights",
+                    value = latestNight?.let { "−${Calc.fmtNumber(it.rate)}%/h" } ?: "—",
+                    icon = Icons.Rounded.Bedtime,
+                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
+                    shape = shape,
+                    sharedKey = "tile_overnight",
+                    onClick = { open("overnight") }
+                )
+                2 -> GroupedActionTile(
+                    title = "Health history",
+                    subtitle = "${repo.readings.size} saved full-charge readings",
+                    value = repo.readings.lastOrNull()?.let { "${Calc.fmtInt(it.mah)} mAh" },
+                    icon = Icons.Rounded.AutoGraph,
+                    shape = shape,
+                    sharedKey = if (readings.size < 2) "tile_history" else null,
+                    onClick = { open("history") }
+                )
+                else -> GroupedActionTile(
+                    title = "How it's measured",
+                    subtitle = if (h.methods.isNotEmpty()) "${h.methods.count { it.included }} of ${h.methods.size} methods weighted" else "Charge counter & battery chip",
+                    icon = Icons.Rounded.Shield,
+                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = shape,
+                    onClick = { open("how") }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun HowMeasuredScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
+    val h = repo.health
+    SubScreen(title = "How It's Measured", subtitle = "Weighted multi-source model", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        AppHero(sharedKey = "hero_health") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OrganicHealthGauge(
+                    progress = h.healthPct?.let { (it / 100.0).toFloat().coerceIn(0f, 1.05f) },
+                    displayText = h.healthPct?.roundToInt()?.toString() ?: "—",
+                    subtitle = "Health",
+                    size = 112.dp,
+                    accentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        h.capacityInt?.let { "${Calc.fmtInt(it)} mAh" } ?: "Not measured",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GoogleSansDisplay),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        h.originalMah?.let { "of ${Calc.fmtInt(it.roundToInt())} mAh rated" } ?: "Rated unknown",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        h.confidence.ifBlank { if (h.healthPct != null) "From charge counter" else "Charge to 100% once" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+        }
+
+        SectionLabel("Methods")
+        if (h.methods.isEmpty()) {
+            AppCard {
+                Text(
+                    "At 100%, health = charge counter ÷ original capacity. Between 50–99% it is scaled and marked as an estimate. Log full charges to unlock weighted multi-method scoring.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            GroupedContainer(h.methods.size) { i, shape ->
+                val m = h.methods[i]
+                val ratio = (m.capacityMah / (h.originalMah ?: m.capacityMah)).toFloat().coerceIn(0f, 1.05f)
+                val animRatio by animateFloatAsState(ratio.coerceIn(0f, 1f), ExpressiveMotion.spatialDefault(), label = "method-$i")
+                Column(
+                    Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(30.dp).clip(CircleShape).background(
+                                if (m.included) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest
+                            ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "×${m.weight.toInt()}",
+                                style = MaterialTheme.typography.labelSmall.tabular(),
+                                color = if (m.included) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(m.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                            Text(m.note, style = MaterialTheme.typography.bodySmall, color = if (m.included) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error)
+                        }
+                        Text("${Calc.fmtInt(m.capacityMah.roundToInt())} mAh", style = MaterialTheme.typography.labelLarge.tabular(), color = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { animRatio },
+                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(PillShape),
+                        color = if (m.included) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        strokeCap = StrokeCap.Round
+                    )
+                }
+            }
+            if (h.excludedCount > 0) {
+                HelpCard("${h.excludedCount} outlier${if (h.excludedCount == 1) " was" else "s were"} >6% from the best direct reading and excluded.")
+            }
+        }
+
+        SectionLabel("Explore")
+        GroupedContainer(3) { i, shape ->
+            when (i) {
+                0 -> GroupedActionTile("Saved Full-Charge Readings", shape, subtitle = "${repo.readings.size} saved at 100%", icon = Icons.Rounded.Download, onClick = { open("readings") })
+                1 -> GroupedActionTile("Health History", shape, subtitle = "Capacity curve over time", icon = Icons.Rounded.AutoGraph, onClick = { open("history") })
+                else -> GroupedActionTile("Accuracy & Tips", shape, subtitle = "Best practices for clean readings", icon = Icons.Rounded.Info, onClick = { open("methodology") })
+            }
+        }
+    }
+}
+
+@Composable
+fun HealthHistoryScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
+    val readings = repo.readings.sortedBy { it.ts }
+    val orig = repo.health.originalMah ?: repo.snapshot.capacityMah?.toDouble()
+    SubScreen(title = "Health History", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        if (readings.isEmpty()) {
+            AppCard {
+                Text("No full-charge readings yet", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text("Charge to 100% with Monitor on to start tracking capacity.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            AppCard(sharedKey = "tile_history", color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Text("FULL-CHARGE CAPACITY", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.sp)
+                Spacer(Modifier.height(4.dp))
+                Text("${Calc.fmtInt(readings.last().mah)} mAh", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.height(6.dp))
+                LineChart(points = readings.map { it.ts.toFloat() to it.mah.toFloat() }, color = MaterialTheme.colorScheme.primary, height = 160.dp)
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(Calc.fmtShortDate(readings.first().ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (readings.size > 1) {
+                        val diff = readings.last().mah - readings.first().mah
+                        Text("${if (diff >= 0) "+" else "−"}${Calc.fmtInt(abs(diff))} mAh change", style = MaterialTheme.typography.labelSmall.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(Calc.fmtShortDate(readings.last().ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MetricCard("Average", Calc.fmtInt(readings.map { it.mah }.average().roundToInt()), "mAh across ${readings.size}", Modifier.weight(1f))
+                MetricCard("Latest health", orig?.let { "${(readings.last().mah * 100.0 / it).roundToInt()}%" } ?: "—", orig?.let { "of ${Calc.fmtInt(it.roundToInt())} mAh" } ?: "Rated unknown", Modifier.weight(1f))
+            }
+            SectionLabel("Readings")
+            GroupedContainer(readings.size) { i, shape ->
+                val r = readings[readings.lastIndex - i]
+                GroupedActionTile(
+                    title = "${Calc.fmtInt(r.mah)} mAh",
+                    subtitle = Calc.fmtDateTime(r.ts),
+                    value = orig?.takeIf { it > 0 }?.let { "${Calc.fmtNumber(r.mah * 100.0 / it)}%" },
+                    shape = shape,
+                    showChevron = false
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton("Manage saved readings", onClick = { open("readings") }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+fun ReadingsScreen(repo: AppRepo, onBack: () -> Unit) {
+    val readings = repo.readings.sortedByDescending { it.ts }
+    val orig = repo.health.originalMah ?: repo.snapshot.capacityMah?.toDouble()
+    var confirm by remember { mutableStateOf(false) }
+    SubScreen(title = "Saved Readings", subtitle = "Kept automatically at 100%", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        if (readings.isEmpty()) {
+            AppCard {
+                Text("Nothing saved yet", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text("Up to 30 full-charge readings are stored; the latest 7 feed health scoring.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            GroupedContainer(readings.size) { i, shape ->
+                val r = readings[i]
+                GroupedActionTile(
+                    title = "${Calc.fmtInt(r.mah)} mAh",
+                    subtitle = Calc.fmtDateTime(r.ts),
+                    value = orig?.takeIf { it > 0 }?.let { "${Calc.fmtNumber(r.mah * 100.0 / it)}%" },
+                    shape = shape,
+                    showChevron = false
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth().height(50.dp), shape = PillShape) {
+                Text("Clear all readings", color = MaterialTheme.colorScheme.error)
+            }
+        }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            shape = RoundedCornerShape(32.dp),
+            title = { Text("Clear saved readings?") },
+            text = { Text("Removes all ${readings.size} full-charge readings.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    repo.prefs.readings = ""
+                    repo.reloadFromPrefs()
+                    repo.showNotice("Saved readings cleared")
+                    confirm = false
+                }) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+        )
+    }
+}
+
+@Composable
+fun CareScreen(repo: AppRepo, onBack: () -> Unit) {
+    val care = repo.care
+    val sem = batteryColors
+    SubScreen(title = "Battery Care", subtitle = "Last ${care.windowDays} days · ${care.sessionsCount} charges", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        AppHero(sharedKey = "tile_care") {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OrganicHealthGauge(
+                    progress = care.score?.let { it / 100f },
+                    displayText = care.score?.toString() ?: "—",
+                    subtitle = if (care.score != null) "/ 100" else "Need 3",
+                    size = 118.dp,
+                    accentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        if (care.score != null) care.label else "Not enough data",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        care.message.ifBlank { "Scored from your charging habits over the last ${care.windowDays} days." },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    )
+                }
+            }
+        }
+        if (care.habits.isNotEmpty()) {
+            SectionLabel("Habit breakdown")
+            GroupedContainer(care.habits.size) { i, shape ->
+                val habit = care.habits[i]
+                val frac = (habit.earned / habit.max).toFloat().coerceIn(0f, 1f)
+                val animFrac by animateFloatAsState(frac, ExpressiveMotion.spatialDefault(), label = "habit-$i")
+                val barColor = when {
+                    frac >= 0.8f -> sem.healthy
+                    frac >= 0.5f -> sem.caution
+                    else -> sem.critical
+                }
+                Column(
+                    Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(16.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(habit.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Text("${Calc.fmtNumber(habit.earned, 0)} / ${Calc.fmtNumber(habit.max, 0)}", style = MaterialTheme.typography.labelLarge.tabular(), color = barColor)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { animFrac },
+                        modifier = Modifier.fillMaxWidth().height(8.dp).clip(PillShape),
+                        color = barColor,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        strokeCap = StrokeCap.Round
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(habit.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun WearScreen(repo: AppRepo, onBack: () -> Unit) {
+    val wear = repo.wear
+    val health = repo.health.healthPct
+    SubScreen(title = "Wear Estimate", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        AppHero(sharedKey = "tile_wear") {
+            Text("AGEING PACE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f), letterSpacing = 1.2.sp)
+            Spacer(Modifier.height(6.dp))
+            when {
+                wear.cycleBased -> {
+                    Text("${Calc.fmtNumber(wear.lostPer100 ?: 0.0, 2)}%", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("lost per 100 cycles", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        wear.cyclesTo80?.let { "80% in roughly ${Calc.fmtInt(it.roundToInt())} cycles" } ?: "Already at or below 80%",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                wear.available -> {
+                    Text("${Calc.fmtNumber(wear.lostPerMonth ?: 0.0, 2)}%", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("lost per month", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        wear.monthsTo80?.let { "80% in about ${Calc.fmtInt(it.roundToInt())} months" } ?: "Holding steady",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                else -> {
+                    Text("Not ready yet", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Spacer(Modifier.height(4.dp))
+                    Text(wear.message.ifBlank { "Needs 20+ cycles or readings over 14 days." }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f))
+                }
+            }
+        }
+        SectionLabel("Inputs")
+        GroupedContainer(3) { i, shape ->
+            when (i) {
+                0 -> GroupedActionTile("Reported cycles", shape, value = repo.snapshot.chip.cycles?.toString() ?: "—", showChevron = false)
+                1 -> GroupedActionTile("Full-charge readings", shape, value = repo.readings.size.toString(), showChevron = false)
+                else -> GroupedActionTile("Current health", shape, value = health?.let { "${it.roundToInt()}%" } ?: "—", showChevron = false)
+            }
+        }
+        HelpCard("80% is a common replacement benchmark. Real-world ageing varies with heat and charge habits.")
+    }
+}
+
+@Composable
+fun TemperatureScreen(repo: AppRepo, onBack: () -> Unit) {
+    val s = repo.snapshot
+    val context = LocalContext.current
+    val sem = batteryColors
+    val heat = Calc.heatInfo(s.tempC, repo.thermalStatus)
+    val headroom: Float? = remember(s.ts) {
+        try {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.getThermalHeadroom(0).takeIf { !it.isNaN() && it >= 0f }
+        } catch (_: Throwable) { null }
+    }
+    val thermalLabel = when (repo.thermalStatus) {
+        0 -> "None"; 1 -> "Light"; 2 -> "Moderate"; 3 -> "Severe"; 4 -> "Critical"; 5 -> "Emergency"; 6 -> "Shutdown"; else -> "—"
+    }
+    val hot = (s.tempC ?: 0.0) >= 42.0
+    SubScreen(title = "Temperature", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        AppHero(
+            sharedKey = "tile_temp",
+            container = if (hot) sem.criticalContainer else sem.cautionContainer,
+            contentColor = if (hot) sem.onCriticalContainer else sem.onCautionContainer
+        ) {
+            Text("BATTERY SENSOR", style = MaterialTheme.typography.labelMedium, color = (if (hot) sem.onCriticalContainer else sem.onCautionContainer).copy(alpha = 0.72f), letterSpacing = 1.2.sp)
+            Spacer(Modifier.height(4.dp))
+            RollingText(
+                s.tempC?.let { "${Calc.fmtNumber(it)}°C" } ?: "—",
+                style = MaterialTheme.typography.displayLarge.copy(fontFamily = GoogleSansDisplay),
+                color = if (hot) sem.onCriticalContainer else sem.onCautionContainer,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(heat.first, style = MaterialTheme.typography.titleLarge, color = if (hot) sem.onCriticalContainer else sem.onCautionContainer)
+            Text(heat.second, style = MaterialTheme.typography.bodySmall, color = (if (hot) sem.onCriticalContainer else sem.onCautionContainer).copy(alpha = 0.82f))
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard("CPU", repo.cpuTemp?.let { Calc.fmtNumber(it) } ?: "—", if (repo.cpuTemp != null) "Thermal zone" else "Not exposed", Modifier.weight(1f), unit = if (repo.cpuTemp != null) "°C" else null)
+            MetricCard("Heat status", thermalLabel, "Android level ${repo.thermalStatus}", Modifier.weight(1f))
+        }
+        SectionLabel("Thermal headroom")
+        AppCard {
+            if (headroom != null) {
+                val pct = (headroom * 100).roundToInt()
+                val anim by animateFloatAsState(headroom.coerceIn(0f, 1f), ExpressiveMotion.spatialDefault(), label = "headroom")
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("$pct%", style = MaterialTheme.typography.headlineLarge.copy(fontFamily = GoogleSansDisplay), color = if (pct >= 90) sem.critical else MaterialTheme.colorScheme.onSurface)
+                    Spacer(Modifier.width(8.dp))
+                    Text("before throttling", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+                }
+                Spacer(Modifier.height(10.dp))
+                LinearProgressIndicator(
+                    progress = { anim },
+                    modifier = Modifier.fillMaxWidth().height(10.dp).clip(PillShape),
+                    color = if (pct >= 90) sem.critical else sem.caution,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    strokeCap = StrokeCap.Round
+                )
+            } else {
+                Text("Not reported by this phone", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        HelpCard("Keeping the battery under 40°C while charging significantly slows long-term wear.")
+    }
+}
+
+@Composable
+fun OvernightScreen(repo: AppRepo, onBack: () -> Unit) {
+    val nights = repo.nights.sortedByDescending { it.end }
+    val latest = nights.firstOrNull()
+    val prefs = repo.prefs
+    val now = System.currentTimeMillis()
+    val s = repo.snapshot
+    val drainRunning = prefs.drainStart > 0
+
+    SubScreen(title = "Overnight Drain", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        AppHero(sharedKey = "tile_overnight") {
+            Text("LAST NIGHT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f), letterSpacing = 1.2.sp)
+            Spacer(Modifier.height(4.dp))
+            if (latest != null) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text("−${Calc.fmtNumber(latest.rate)}", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    Text("%/h", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.74f), modifier = Modifier.padding(bottom = 7.dp, start = 4.dp))
+                }
+                Text("${latest.startLevel}% → ${latest.endLevel}% · ${Calc.fmtDurationCompact(latest.end - latest.start)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f))
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    OvernightStat("Used", if (latest.usedMah > 0) "${Calc.fmtInt(latest.usedMah)} mAh" else "—", Modifier.weight(1f))
+                    OvernightStat("Deep sleep", "${Calc.fmtNumber(latest.deepSleepPct, 0)}%", Modifier.weight(1f))
+                    OvernightStat("Checks", latest.wakeChecks.toString(), Modifier.weight(1f))
+                }
+            } else {
+                Text("No night recorded", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                Text("Leave unplugged with screen off 3+ h between 00:00 and 05:59.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+            }
+        }
+        if (nights.size >= 2) {
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MetricCard("Average", "${Calc.fmtNumber(nights.map { it.rate }.average())} %/h", "${nights.size} nights", Modifier.weight(1f), iconVec = Icons.Rounded.Bedtime)
+                MetricCard("Deep sleep", "${Calc.fmtNumber(nights.map { it.deepSleepPct }.average(), 0)}%", "Avg doze share", Modifier.weight(1f), iconVec = Icons.Rounded.Schedule)
+            }
+        }
+
+        SectionLabel("Manual test")
+        AppCard {
+            if (!drainRunning) {
+                Text("Start before sleep and stop when you wake.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton("Start manual test", onClick = {
+                    if (s.plugged) repo.showNotice("Unplug charger first")
+                    else { repo.startManualDrain(); repo.showNotice("Manual overnight test started") }
+                }, enabled = !s.plugged, modifier = Modifier.fillMaxWidth())
+            } else {
+                val elapsed = (now - prefs.drainStart).coerceAtLeast(0)
+                val used = s.level?.let { max(0, prefs.drainLevel - it) } ?: 0
+                val rate = if (elapsed > 36_000L && !s.plugged) used / (elapsed / 3_600_000.0) else null
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PulseDot(if (s.plugged) batteryColors.caution else batteryColors.healthy, active = !s.plugged)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (s.plugged) "Paused while charging" else "Running · ${Calc.fmtDurationCompact(elapsed)}", style = MaterialTheme.typography.titleMedium)
+                }
+                Spacer(Modifier.height(8.dp))
+                InfoRow("Level", "${prefs.drainLevel}% → ${s.level?.let { "$it%" } ?: "—"}")
+                DividerLine()
+                InfoRow("Rate", if (s.plugged) "Paused" else rate?.let { "${Calc.fmtNumber(it)} %/h" } ?: "Calculating…")
+                Spacer(Modifier.height(10.dp))
+                TonalButton("Stop test", onClick = { repo.stopManualDrain(); repo.showNotice("Manual test stopped") }, modifier = Modifier.fillMaxWidth())
+            }
+        }
+
+        if (nights.isNotEmpty()) {
+            SectionLabel("History")
+            GroupedContainer(nights.size) { i, shape ->
+                val n = nights[i]
+                GroupedActionTile(
+                    title = Calc.fmtDateTime(n.start),
+                    subtitle = "${n.startLevel}% → ${n.endLevel}% · ${Calc.fmtDurationCompact(n.end - n.start)} · ${Calc.fmtNumber(n.deepSleepPct, 0)}% deep",
+                    value = "−${Calc.fmtNumber(n.rate)}%/h",
+                    shape = shape,
+                    showChevron = false
+                )
+            }
+        }
+
+        SectionLabel("Settings")
+        GroupedContainer(2) { i, shape ->
+            when (i) {
+                0 -> GroupedToggleTile("Auto-detect nights", shape, prefs.nightAuto, { prefs.nightAuto = it; if (!it) prefs.nightCand = null; repo.bump() }, subtitle = "3+ hours screen off overnight")
+                else -> GroupedToggleTile("Morning summary", shape, prefs.nightNotify, { prefs.nightNotify = it; repo.bump() }, subtitle = "Show overnight drain rate notification")
+            }
+        }
+    }
+}
+
+@Composable
+private fun OvernightStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
+        Text(value, style = MaterialTheme.typography.titleSmall.tabular(), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun ShareHealthScreen(repo: AppRepo, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val h = repo.health
+    val s = repo.snapshot
+    SubScreen(title = "Share Health", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        if (h.healthPct == null) {
+            AppCard {
+                Text("Unlocks after your first health reading", style = MaterialTheme.typography.titleMedium)
+                Spacer(Modifier.height(4.dp))
+                Text("Charge to 100% once with Monitor on, then share your clean card.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            return@SubScreen
+        }
+        AppHero(
+            container = MaterialTheme.colorScheme.inverseSurface,
+            contentColor = MaterialTheme.colorScheme.inverseOnSurface
+        ) {
+            Text("BATTERY HEALTH", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.inversePrimary, letterSpacing = 1.4.sp)
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OrganicHealthGauge(
+                    progress = (h.healthPct / 100.0).toFloat().coerceIn(0f, 1.05f),
+                    displayText = h.healthPct.roundToInt().toString(),
+                    subtitle = "Health",
+                    size = 116.dp,
+                    accentColor = MaterialTheme.colorScheme.inversePrimary,
+                    trackColor = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.16f),
+                    badgeFill = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.08f)
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        h.capacityInt?.let { "${Calc.fmtInt(it)} mAh" } ?: "—",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GoogleSansDisplay),
+                        color = MaterialTheme.colorScheme.inverseOnSurface
+                    )
+                    Text(
+                        h.originalMah?.let { "of ${Calc.fmtInt(it.roundToInt())} mAh rated" } ?: "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.72f)
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.inverseOnSurface)
+                    s.chip.cycles?.let {
+                        Text("$it cycles reported", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.inverseOnSurface.copy(alpha = 0.72f))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        PrimaryButton("Share image card", icon = Icons.Rounded.Share, onClick = {
+            val file = Sharing.createHealthCard(context, repo)
+            if (file != null) runCatching { Sharing.shareFile(context, file, "image/png", "Share battery health") }
+                .onFailure { repo.showNotice("Could not open share sheet") }
+            else repo.showNotice("Could not create card")
+        }, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(10.dp))
+        TonalButton("Share as text", onClick = {
+            val text = "Battery Health · ${h.healthPct.roundToInt()}%\n" +
+                (h.capacityInt?.let { "${Calc.fmtInt(it)} mAh" } ?: "") +
+                (h.originalMah?.let { " of ${Calc.fmtInt(it.roundToInt())} mAh rated" } ?: "") +
+                "\n${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}"
+            runCatching { Sharing.shareText(context, text, "Share battery health") }
+        }, modifier = Modifier.fillMaxWidth())
+    }
+}
+
+@Composable
+fun MethodologyScreen(onBack: () -> Unit) {
+    SubScreen(title = "Accuracy & Tips", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        val tips = listOf(
+            "Use the original charger" to "Accurate power readings and smoother taper curves.",
+            "Charge to 100% occasionally" to "Let it sit plugged 10–15 min for a clean fuel-gauge reading.",
+            "Set your box capacity" to "If auto-detection looks off, override it in Settings.",
+            "Watch the median" to "Combined scoring excludes outliers >6% from direct readings."
+        )
+        GroupedContainer(tips.size) { i, shape ->
+            val (t, s) = tips[i]
+            GroupedActionTile(t, shape, subtitle = s, icon = Icons.Rounded.CheckCircle, showChevron = false)
+        }
+        HelpCard("Missing hardware sensors always show as unavailable — never fabricated.")
+    }
+}
