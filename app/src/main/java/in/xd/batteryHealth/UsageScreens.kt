@@ -72,6 +72,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -321,7 +322,44 @@ private fun LiveMergedSection(
         }
     }
 
-    // 4. Explore & Tests
+    // 4. Unified AccuBattery-inspired chronological Activity Feed (Charges + Discharges!)
+    val feed = remember(repo.uiVersion) { repo.activityFeed(limit = 6) }
+    var expandedChargeKey by remember { mutableStateOf<Long?>(null) }
+    if (feed.isNotEmpty()) {
+        SectionLabel("Recent Activity", action = "History", onAction = { open("use_history") })
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            feed.forEachIndexed { idx, entry ->
+                when (entry) {
+                    is ActivityEntry.Charge -> {
+                        val isOpen = expandedChargeKey == entry.session.start
+                        ExpandableChargeSessionCard(
+                            session = entry.session,
+                            live = entry.live,
+                            index = idx,
+                            count = feed.size,
+                            expanded = isOpen,
+                            onToggle = { expandedChargeKey = if (isOpen) null else entry.session.start },
+                            onOpenDetail = { open("session:${entry.session.start}") },
+                            ratedMah = s.capacityMah
+                        )
+                    }
+                    is ActivityEntry.Drain -> {
+                        DischargeSessionCard(
+                            record = entry.record,
+                            live = entry.live,
+                            currentLevel = s.level,
+                            repo = repo,
+                            index = idx,
+                            count = feed.size,
+                            onClick = { open("discharge:${entry.record.start}") }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Explore & Tests
     SectionLabel("Deep Dive")
     val stats = repo.advancedStats
     GroupedContainer(5) { i, shape ->
@@ -390,9 +428,9 @@ private fun LiveChargingHero(repo: AppRepo, onClick: (() -> Unit)? = null) {
     val sem = batteryColors
     val session = repo.activeSession
     val fullNow = s.full
-    val eta = if (!fullNow && s.charging) Calc.chargeEtaMs(s, session, 100) else null
+    val eta = if (!fullNow && s.charging) Calc.chargeEtaMs(s, session, 100, recentSessions = repo.sessions) else null
     val target = prefs.chargeAlertLevel
-    val targetEta = if (!fullNow && s.charging && prefs.chargeAlert && (s.level ?: 0) < target) Calc.chargeEtaMs(s, session, target) else null
+    val targetEta = if (!fullNow && s.charging && prefs.chargeAlert && (s.level ?: 0) < target) Calc.chargeEtaMs(s, session, target, recentSessions = repo.sessions) else null
 
     AppHero(
         container = sem.healthyContainer,
@@ -573,14 +611,103 @@ private fun SplitLegend(label: String, value: String, color: Color, modifier: Mo
 }
 
 @Composable
+private fun DischargeSessionCard(
+    record: DischargeRecord,
+    live: Boolean,
+    currentLevel: Int?,
+    repo: AppRepo,
+    index: Int,
+    count: Int,
+    onClick: () -> Unit
+) {
+    val sem = batteryColors
+    val now = System.currentTimeMillis()
+    val totalMs = record.liveTotalMs(now)
+    val screenOnMs = repo.accurateScreenOnMs(record, now)
+    val endLvl = if (live) (currentLevel ?: record.endLevel) else record.endLevel
+    val drop = (record.startLevel - endLvl).coerceAtLeast(0)
+    val sotPct = if (totalMs > 0L) ((screenOnMs * 100.0) / totalMs).roundToInt().coerceIn(0, 100) else 0
+    val drainRate = if (totalMs > 60_000L && drop > 0) drop / (totalMs / 3_600_000.0) else null
+    val shape = groupedItemShape(index, count)
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .expressivePressScale(interaction, 0.985f)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .clickable(interactionSource = interaction, indication = androidx.compose.material3.ripple()) {
+                haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (live) "On battery · ${Calc.fmtDurationCompact(totalMs)}" else "Used for ${Calc.fmtDurationCompact(totalMs)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (live) sem.discharging else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = if (live) FontWeight.Bold else FontWeight.Medium,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                if (live) "Live now" else Calc.fmtRelativeDayTime(record.end.takeIf { it > 0L } ?: record.start),
+                style = MaterialTheme.typography.labelSmall.tabular(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Text(
+                "${record.startLevel}% to $endLvl%",
+                style = MaterialTheme.typography.titleLarge.copy(fontFamily = GoogleSansDisplay).tabular(),
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "−$drop%",
+                style = MaterialTheme.typography.titleLarge.copy(fontFamily = GoogleSansDisplay).tabular(),
+                fontWeight = FontWeight.Bold,
+                color = sem.discharging
+            )
+        }
+        Spacer(Modifier.height(3.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "Screen on: ${Calc.fmtDurationCompact(screenOnMs)} ($sotPct%)",
+                style = MaterialTheme.typography.bodySmall.tabular(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                when {
+                    record.usedMah > 0 -> "−${Calc.fmtInt(record.usedMah)} mAh"
+                    drainRate != null -> "${Calc.fmtNumber(drainRate)}%/h"
+                    else -> "—"
+                },
+                style = MaterialTheme.typography.labelMedium.tabular(),
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        SessionRangeBar(fromPct = record.startLevel, toPct = endLvl, color = sem.discharging)
+    }
+}
+
+@Composable
 private fun ChargeFocusSection(repo: AppRepo, open: (String) -> Unit) {
     val s = repo.snapshot
     val prefs = repo.prefs
     val sem = batteryColors
     val session = repo.activeSession
-    var editCharge by remember { mutableStateOf(false) }
-    var editTemp by remember { mutableStateOf(false) }
     var editCells by remember { mutableStateOf(false) }
+    var expandedChargeKey by remember { mutableStateOf<Long?>(null) }
 
     LiveChargingHero(repo = repo)
 
@@ -609,35 +736,50 @@ private fun ChargeFocusSection(repo: AppRepo, open: (String) -> Unit) {
     }
 
     SectionLabel("Alerts")
-    GroupedContainer(2) { i, shape ->
-        when (i) {
-            0 -> GroupedToggleTile(
-                title = "Charge alert",
-                subtitle = "Notify once at ${prefs.chargeAlertLevel}%",
-                checked = prefs.chargeAlert,
-                onCheckedChange = { prefs.chargeAlert = it; prefs.setFlag("charge_fired", false); repo.bump() },
-                icon = Icons.Rounded.Bolt,
-                iconBg = sem.healthyContainer,
-                iconTint = sem.onHealthyContainer,
-                shape = shape,
-                trailingAction = {
-                    TextButton(onClick = { editCharge = true }) { Text("${prefs.chargeAlertLevel}%", style = MaterialTheme.typography.labelLarge.tabular()) }
-                }
-            )
-            else -> GroupedToggleTile(
-                title = "Temperature alert",
-                subtitle = "Warn at ${prefs.tempAlertC}°C",
-                checked = prefs.tempAlert,
-                onCheckedChange = { prefs.tempAlert = it; prefs.setFlag("temp_fired", false); repo.bump() },
-                icon = Icons.Rounded.Thermostat,
-                iconBg = sem.cautionContainer,
-                iconTint = sem.onCautionContainer,
-                shape = shape,
-                trailingAction = {
-                    TextButton(onClick = { editTemp = true }) { Text("${prefs.tempAlertC}°C", style = MaterialTheme.typography.labelLarge.tabular()) }
-                }
-            )
-        }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        ExpandableAlertTile(
+            title = "Charge alert",
+            subtitle = if (prefs.chargeAlert) "Notify once at ${prefs.chargeAlertLevel}%" else "Off · tap toggle to pick target",
+            index = 0,
+            count = 2,
+            checked = prefs.chargeAlert,
+            onCheckedChange = { prefs.chargeAlert = it; prefs.setFlag("charge_fired", false); repo.bump() },
+            sliderLabel = "Alert level",
+            value = prefs.chargeAlertLevel.coerceIn(50, 100),
+            range = 50..100,
+            presets = listOf(60, 80, 90, 100),
+            format = { "$it%" },
+            onValueChange = { v -> prefs.chargeAlertLevel = v; prefs.setFlag("charge_fired", false); repo.bump() },
+            icon = Icons.Rounded.Bolt,
+            iconBg = sem.healthyContainer,
+            iconTint = sem.onHealthyContainer,
+            accentColor = MaterialTheme.colorScheme.primary,
+            onAccentColor = MaterialTheme.colorScheme.onPrimary
+        )
+        ExpandableAlertTile(
+            title = "Temperature alert",
+            subtitle = if (prefs.tempAlert) "Warn at ${prefs.tempAlertC}°C" else "Off · tap toggle to pick limit",
+            index = 1,
+            count = 2,
+            checked = prefs.tempAlert,
+            onCheckedChange = { prefs.tempAlert = it; prefs.setFlag("temp_fired", false); repo.bump() },
+            sliderLabel = "Heat threshold",
+            value = prefs.tempAlertC.coerceIn(35, 50),
+            range = 35..50,
+            presets = listOf(38, 40, 42, 45),
+            format = { "$it°C" },
+            onValueChange = { v -> prefs.tempAlertC = v; prefs.setFlag("temp_fired", false); repo.bump() },
+            icon = Icons.Rounded.Thermostat,
+            iconBg = sem.cautionContainer,
+            iconTint = sem.onCautionContainer,
+            accentColor = sem.caution,
+            onAccentColor = if (sem.caution.luminance() > 0.45f) Color(0xFF2E1A00) else Color.White
+        )
+    }
+
+    if (repo.sessions.isNotEmpty()) {
+        SectionLabel("Monthly Totals")
+        MonthlyChargingSummaryCard(sessions = repo.sessions, targetLevel = prefs.chargeAlertLevel)
     }
 
     val recentSessions = (listOfNotNull(session?.takeIf { it.end > it.start }) + repo.sessions.sortedByDescending { it.end }).take(6)
@@ -648,38 +790,24 @@ private fun ChargeFocusSection(repo: AppRepo, open: (String) -> Unit) {
             Text("Plug in with Monitor on to log power, temperature and capacity estimates.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     } else {
-        GroupedContainer(recentSessions.size) { i, shape ->
-            val ses = recentSessions[i]
-            val activeNow = ses.start == session?.start
-            GroupedActionTile(
-                title = "${ses.startLevel}% → ${ses.endLevel}%" + if (activeNow) " · Live" else "",
-                subtitle = listOfNotNull(
-                    Calc.fmtDateTime(ses.end),
-                    Calc.fmtDurationCompact(ses.durationMs),
-                    if (ses.addedMah > 0) "+${Calc.fmtInt(ses.addedMah)} mAh" else null
-                ).joinToString(" · "),
-                value = if (ses.peakW > 0) "${Calc.fmtNumber(ses.peakW)} W" else null,
-                valueColor = sem.charging,
-                icon = Icons.Rounded.Bolt,
-                iconBg = sem.healthyContainer,
-                iconTint = sem.onHealthyContainer,
-                shape = shape,
-                sharedKey = "session:${ses.start}",
-                onClick = { open("session:${ses.start}") }
-            )
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            recentSessions.forEachIndexed { i, ses ->
+                val activeNow = ses.start == session?.start
+                val isOpen = expandedChargeKey == ses.start
+                ExpandableChargeSessionCard(
+                    session = ses,
+                    live = activeNow,
+                    index = i,
+                    count = recentSessions.size,
+                    expanded = isOpen,
+                    onToggle = { expandedChargeKey = if (isOpen) null else ses.start },
+                    onOpenDetail = { open("session:${ses.start}") },
+                    ratedMah = s.capacityMah
+                )
+            }
         }
     }
 
-    if (editCharge) {
-        NumberDialog("Charge alert target", "Notify at", prefs.chargeAlertLevel.toString(), "%", "Choose 5–100%", onConfirm = { v ->
-            if (v in 5..100) { prefs.chargeAlertLevel = v; prefs.chargeAlert = true; prefs.setFlag("charge_fired", false); repo.bump() }
-        }, onDismiss = { editCharge = false })
-    }
-    if (editTemp) {
-        NumberDialog("Temperature alert", "Notify at", prefs.tempAlertC.toString(), "°C", "Choose 30–70°C", onConfirm = { v ->
-            if (v in 30..70) { prefs.tempAlertC = v; prefs.tempAlert = true; prefs.setFlag("temp_fired", false); repo.bump() }
-        }, onDismiss = { editTemp = false })
-    }
     if (editCells) {
         val opts = listOf("Auto-detect", "Single cell", "Dual cell")
         val vals = listOf(0, 1, 2)
@@ -757,20 +885,18 @@ private fun DrainFocusSection(
             Text("Unplug with Monitor on to build discharge history.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     } else {
-        GroupedContainer(recent.size) { i, shape ->
-            val d = recent[i]
-            val dur = d.liveTotalMs(System.currentTimeMillis())
-            val rate = if (dur > 60_000L && d.levelDrop > 0) d.levelDrop / (dur / 3_600_000.0) else 0.0
-            GroupedActionTile(
-                title = "${d.startLevel}% → ${d.endLevel}%",
-                subtitle = "${Calc.fmtDateTime(d.start)} · SOT ${Calc.fmtDurationCompact(d.screenOnMs)}",
-                value = if (rate > 0) "${Calc.fmtNumber(rate)}%/h" else null,
-                valueColor = sem.discharging,
-                icon = Icons.Rounded.History,
-                shape = shape,
-                sharedKey = "discharge:${d.start}",
-                onClick = { open("discharge:${d.start}") }
-            )
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            recent.forEachIndexed { i, d ->
+                DischargeSessionCard(
+                    record = d,
+                    live = false,
+                    currentLevel = s.level,
+                    repo = repo,
+                    index = i,
+                    count = recent.size,
+                    onClick = { open("discharge:${d.start}") }
+                )
+            }
         }
     }
 
@@ -857,7 +983,8 @@ fun TopBatteryUseScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Uni
 
 @Composable
 fun BatteryUseHistoryScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
-    val list = repo.discharges.sortedByDescending { it.start } + listOfNotNull(repo.activeDischarge?.takeIf { it.start > 0 && repo.discharges.none { d -> d.start == it.start } })
+    val list = listOfNotNull(repo.activeDischarge?.takeIf { it.start > 0 && repo.discharges.none { d -> d.start == it.start } }) +
+        repo.discharges.sortedByDescending { it.start }
     SubScreen(title = "Discharge History", subtitle = "${list.size} saved", onBack = onBack) {
         Spacer(Modifier.height(6.dp))
         if (list.isEmpty()) {
@@ -866,21 +993,18 @@ fun BatteryUseHistoryScreen(repo: AppRepo, onBack: () -> Unit, open: (String) ->
                 Text("Unplug with Monitor on to start recording discharges.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
-            GroupedContainer(list.size) { i, shape ->
-                val rec = list[i]
-                val totalMs = rec.liveTotalMs(System.currentTimeMillis())
-                val drop = max(0, rec.startLevel - rec.endLevel)
-                val rate = if (totalMs > 60_000L) drop / (totalMs / 3_600_000.0) else 0.0
-                GroupedActionTile(
-                    title = "${rec.startLevel}% → ${rec.endLevel}%" + if (rec.end == 0L) " · Live" else "",
-                    subtitle = "${Calc.fmtDateTime(rec.start)} · SOT ${Calc.fmtDurationCompact(rec.screenOnMs)} · Deep ${Calc.fmtDurationCompact(rec.deepSleepMs)}",
-                    value = if (rate > 0) "${Calc.fmtNumber(rate)}%/h" else null,
-                    valueColor = batteryColors.discharging,
-                    icon = Icons.Rounded.History,
-                    shape = shape,
-                    sharedKey = "discharge:${rec.start}",
-                    onClick = { open("discharge:${rec.start}") }
-                )
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                list.forEachIndexed { i, rec ->
+                    DischargeSessionCard(
+                        record = rec,
+                        live = rec.end == 0L,
+                        currentLevel = repo.snapshot.level,
+                        repo = repo,
+                        index = i,
+                        count = list.size,
+                        onClick = { open("discharge:${rec.start}") }
+                    )
+                }
             }
         }
     }

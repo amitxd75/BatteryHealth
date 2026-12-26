@@ -70,6 +70,8 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
     val heat = Calc.heatInfo(s.tempC, repo.thermalStatus)
     val wear = repo.wear
     val latestNight = repo.nights.maxByOrNull { it.end }
+    val avgLifeHrs = remember(repo.sessions) { Calc.avgBatteryLifeHours(repo.sessions) }
+    val fullChargeMs = remember(repo.sessions) { Calc.typicalFullChargeMs(repo.sessions) }
 
     Column(
         Modifier
@@ -104,7 +106,7 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
 
         Spacer(Modifier.height(10.dp))
 
-        // Signature Expressive Hero with Organic Scalloped Gauge
+        // Signature Expressive Hero with Creative 10-Cell Segmented Battery + Ambient Cookie
         AppHero(
             modifier = Modifier.staggeredEnter(0),
             sharedKey = "hero_health",
@@ -114,74 +116,98 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OrganicHealthGauge(
-                    progress = h.healthPct?.let { (it / 100.0).toFloat().coerceIn(0f, 1.05f) },
-                    displayText = h.healthPct?.roundToInt()?.toString() ?: "—",
-                    subtitle = when {
-                        h.healthPct == null -> "No data"
+                if (h.healthPct != null) {
+                    val badge = when {
+                        h.healthPct >= 90 -> "Like New"
+                        h.healthPct >= 80 -> "Healthy"
+                        else -> "Degraded"
+                    }
+                    Pill(
+                        text = badge,
+                        container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
+                        content = MaterialTheme.colorScheme.onPrimaryContainer,
+                        icon = if (h.healthPct >= 80) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber
+                    )
+                } else {
+                    Pill(
+                        text = if (h.tooLow) "Below 50%" else "Calibrating",
+                        container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
+                        content = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    when {
+                        h.healthPct == null -> "No reading"
                         h.direct -> "Direct"
                         h.estimate -> "Estimate"
                         else -> "Combined"
                     },
-                    size = 138.dp,
-                    accentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    charging = s.charging && !s.full
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
                 )
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    if (h.healthPct != null) {
-                        val badge = when {
-                            h.healthPct >= 90 -> "Like New"
-                            h.healthPct >= 80 -> "Healthy"
-                            else -> "Degraded"
-                        }
-                        Pill(
-                            text = badge,
-                            container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
-                            content = MaterialTheme.colorScheme.onPrimaryContainer,
-                            icon = if (h.healthPct >= 80) androidx.compose.material.icons.Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        RollingText(
-                            text = h.capacityInt?.let { "${Calc.fmtInt(it)} mAh" } ?: "— mAh",
-                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GoogleSansDisplay),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            h.originalMah?.let { "of ${Calc.fmtInt(it.roundToInt())} mAh rated" } ?: "Rated unknown",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.76f)
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            h.confidence.ifBlank { if (h.direct) "Measured at 100%" else "From charge counter" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f),
-                            maxLines = 2
-                        )
-                    } else {
-                        Text(
-                            if (h.tooLow) "Charge to 100%" else "Not measured yet",
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            when {
-                                s.counterMah == null -> "No charge counter reported yet. Log a full charge."
-                                h.tooLow -> "At ${s.level}%. Reach 50%+ for an estimate or 100% for exact."
-                                else -> "Keep Monitor on and charge to 100% once."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                        )
-                    }
-                }
             }
 
-            // Compact inline footer inside hero (replaces extra separate cards!)
+            Spacer(Modifier.height(16.dp))
+
+            // Creative animated 10-cell horizontal battery icon inspired by M3 Expressive motion
+            SegmentedBatteryHeroArt(
+                percent = h.healthPct?.toFloat(),
+                height = 68.dp,
+                fillColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                shellColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.24f),
+                emptyCellColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.13f),
+                charging = s.charging && !s.full
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            if (h.healthPct != null) {
+                StableSwapText(
+                    text = "${h.healthPct.roundToInt()}% health",
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontFamily = GoogleSansDisplay,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1
+                )
+                Spacer(Modifier.height(4.dp))
+                val capText = h.capacityInt?.let { Calc.fmtInt(it) }
+                val origText = h.originalMah?.let { Calc.fmtInt(it.roundToInt()) }
+                val copyLine = when {
+                    capText != null && origText != null && h.direct ->
+                        "Holds $capText of its original $origText mAh, measured at 100%."
+                    capText != null && origText != null ->
+                        "Holds about $capText of its original $origText mAh. Gets sharper as you charge."
+                    capText != null ->
+                        "Estimated at $capText mAh. Set rated capacity in Settings."
+                    else -> h.confidence.ifBlank { "Measured from charge counter." }
+                }
+                Text(
+                    copyLine,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.84f)
+                )
+            } else {
+                Text(
+                    if (h.tooLow) "Charge to 100%" else "Not measured yet",
+                    style = MaterialTheme.typography.headlineMedium.copy(fontFamily = GoogleSansDisplay, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    when {
+                        s.counterMah == null -> "No charge counter reported yet. Keep Monitor on and log a charge."
+                        h.tooLow -> "Currently at ${s.level}%. Reach 50% for an estimate or 100% for exact."
+                        else -> "Charge by at least 20% or reach 100% once to measure capacity."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+                )
+            }
+
+            // Compact inline footer inside hero
             val footerLeft = when {
                 h.healthPct != null && prefs.settingsPct > 0 -> {
                     val diff = h.healthPct - prefs.settingsPct
@@ -210,6 +236,37 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
                     style = MaterialTheme.typography.labelSmall.tabular(),
                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.65f)
                 )
+            }
+        }
+
+        // Learned Charge / Battery Life Summary Row (appears once learned from history)
+        if (avgLifeHrs != null || fullChargeMs != null) {
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth().staggeredEnter(1), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (avgLifeHrs != null) {
+                    val hrs = avgLifeHrs.roundToInt().coerceAtLeast(1)
+                    val label = if (hrs >= 48) "${hrs / 24}d ${hrs % 24}h" else "${hrs}h"
+                    MetricCard(
+                        label = "Full battery lasts",
+                        iconVec = Icons.Rounded.Schedule,
+                        value = "~$label",
+                        sub = "Avg from recent gaps",
+                        accentColor = sem.discharging,
+                        modifier = Modifier.weight(1f),
+                        onClick = { open("tab_usage") }
+                    )
+                }
+                if (fullChargeMs != null) {
+                    MetricCard(
+                        label = "Full charge takes",
+                        iconVec = Icons.Rounded.Bolt,
+                        value = "~${Calc.fmtDurationCompact(fullChargeMs)}",
+                        sub = "0→100% learned pace",
+                        accentColor = sem.charging,
+                        modifier = Modifier.weight(1f),
+                        onClick = { open("charge_history") }
+                    )
+                }
             }
         }
 

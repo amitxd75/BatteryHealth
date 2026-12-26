@@ -191,6 +191,8 @@ fun AppRoot() {
                                 key == "__setup__" -> SetupFlow(repo, onDone = {
                                     repo.prefs.setupDone = true
                                     repo.prefs.setupStep = 0
+                                    route = null
+                                    tabIndex = MainTab.Health.ordinal
                                     repo.bump()
                                 })
                                 key.startsWith("sub:") -> RouteHost(
@@ -259,6 +261,7 @@ private fun MainShell(
 ) {
     val selectedIndex = tabIndex.coerceIn(0, MainTab.entries.size - 1)
     val isCharging = repo.snapshot.charging && !repo.snapshot.full
+    val showLabels = repo.prefs.showNavLabels
 
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val wide = maxWidth >= 600.dp
@@ -285,7 +288,10 @@ private fun MainShell(
                                     }
                                 }
                             },
-                            label = { Text(t.label, style = MaterialTheme.typography.labelMedium) },
+                            label = if (showLabels) {
+                                { Text(t.label, style = MaterialTheme.typography.labelMedium) }
+                            } else null,
+                            alwaysShowLabel = showLabels,
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 selectedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -322,6 +328,7 @@ private fun MainShell(
                 FloatingExpressiveNavBar(
                     selectedIndex = selectedIndex,
                     isCharging = isCharging,
+                    showLabels = showLabels,
                     onSelect = onTab,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -364,15 +371,26 @@ private fun TabContent(
 private fun FloatingExpressiveNavBar(
     selectedIndex: Int,
     isCharging: Boolean,
+    showLabels: Boolean,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
     val shape = RoundedCornerShape(36.dp)
+    val barHeight by animateDpAsState(
+        targetValue = if (showLabels) 68.dp else 58.dp,
+        animationSpec = ExpressiveMotion.spatialDefault(),
+        label = "nav-bar-h"
+    )
+    val iconSize by animateDpAsState(
+        targetValue = if (showLabels) 22.dp else 25.dp,
+        animationSpec = ExpressiveMotion.spatialDefault(),
+        label = "nav-icon-sz"
+    )
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .height(68.dp)
+            .height(barHeight)
             .shadow(
                 elevation = 14.dp,
                 shape = shape,
@@ -434,7 +452,7 @@ private fun FloatingExpressiveNavBar(
                             imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
                             contentDescription = tab.label,
                             tint = contentColor,
-                            modifier = Modifier.size(22.dp).graphicsLayer {
+                            modifier = Modifier.size(iconSize).graphicsLayer {
                                 scaleX = iconScale
                                 scaleY = iconScale
                             }
@@ -450,14 +468,22 @@ private fun FloatingExpressiveNavBar(
                             )
                         }
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        tab.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        color = contentColor,
-                        maxLines = 1
-                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showLabels,
+                        enter = fadeIn(ExpressiveMotion.effectsTween(160)) + androidx.compose.animation.expandVertically(ExpressiveMotion.spatialFast()),
+                        exit = fadeOut(ExpressiveMotion.effectsTween(100)) + androidx.compose.animation.shrinkVertically(ExpressiveMotion.spatialFast())
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                tab.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = contentColor,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -489,6 +515,7 @@ private fun RouteHost(route: String, repo: AppRepo, close: () -> Unit, open: (St
         route == "settings_widgets" -> WidgetsHelpScreen(close)
         route == "settings_feedback" -> FeedbackScreen(repo, close)
         route == "settings_diagnostics" -> DiagnosticsScreen(repo, close, open)
+        route == "settings_about" -> AboutScreen(repo, close, open)
         route == "settings_info" -> PhoneInfoScreen(repo, close)
         route == "settings_maintenance" -> MaintenanceScreen(repo, close)
         route == "methodology" -> MethodologyScreen(close)
