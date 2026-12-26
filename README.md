@@ -1,6 +1,6 @@
 # Battery Health
 
-An offline-first Android battery health and usage monitor built with **Kotlin**, **Jetpack Compose**, and **Material 3 Expressive**. Reads real hardware data directly from Android's battery APIs and power-supply sysfs — no accounts, no ads, no internet permission.
+A local-first Android battery health and usage monitor built with **Kotlin**, **Jetpack Compose**, and **Material 3 Expressive**. Reads real hardware data directly from Android's battery APIs and power-supply sysfs — no accounts, no ads, and no telemetry (internet permission is used only when you check GitHub Releases for updates).
 
 ## Features
 
@@ -29,4 +29,17 @@ For a signed, R8-shrunk release build (`arm64-v8a`), create `keystore.properties
 
 ## Privacy
 
-`Battery Health` does not request `android.permission.INTERNET`. All readings, sessions, and diagnostics stay on your device.
+All battery readings, logs, sessions, and diagnostics stay exclusively on your device with zero ads or tracking. `INTERNET` and `REQUEST_INSTALL_PACKAGES` are used solely when you manually check GitHub Releases for app updates in **Settings → About**.
+
+## Automated Signed Releases (GitHub Actions)
+
+Tagging `vX.Y.Z` triggers `.github/workflows/release.yml`, which builds an R8-shrunk `arm64-v8a` APK signed with the **same release keystore** (required so updates install cleanly over existing builds) and publishes it to GitHub Releases.
+
+Configure these repository secrets once:
+
+```bash
+base64 -w0 keystore/release.keystore | gh secret set RELEASE_KEYSTORE_BASE64
+gh secret set RELEASE_STORE_PASSWORD
+gh secret set RELEASE_KEY_ALIAS
+gh secret set RELEASE_KEY_PASSWORD
+```

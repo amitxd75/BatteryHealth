@@ -31,16 +31,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Label
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MonitorHeart
+import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Shield
@@ -49,7 +58,9 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.Thermostat
 import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -59,12 +70,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -84,8 +98,6 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
     var showCapacity by remember { mutableStateOf(false) }
     var showLimit by remember { mutableStateOf(false) }
     var showHideNotif by remember { mutableStateOf(false) }
-    var showChargeTarget by remember { mutableStateOf(false) }
-    var showTempTarget by remember { mutableStateOf(false) }
 
     Column(
         Modifier
@@ -138,13 +150,24 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
             }
         }
 
-        // Visual Theme Swatch Selector
+        // Visual Theme Swatch Selector + Navigation Bar Labels Toggle
         SectionLabel("Appearance")
         ThemeSwatchRow(
             selected = prefs.theme.coerceIn(0, 3),
             onSelect = { prefs.theme = it; repo.bump() },
             modifier = Modifier.staggeredEnter(1)
         )
+        Spacer(Modifier.height(10.dp))
+        GroupedContainer(1, modifier = Modifier.staggeredEnter(1)) { _, shape ->
+            GroupedToggleTile(
+                title = "Bottom bar labels",
+                subtitle = if (prefs.showNavLabels) "Show tab names under icons" else "Clean icon-only floating pill",
+                shape = shape,
+                checked = prefs.showNavLabels,
+                onCheckedChange = { prefs.showNavLabels = it; repo.bump() },
+                icon = Icons.AutoMirrored.Rounded.Label
+            )
+        }
 
         // Health Inputs
         SectionLabel("Health Inputs")
@@ -167,33 +190,47 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
             }
         }
 
-        // Alerts
+        // Alerts (inline expandable M3 Expressive sliders + quick presets below when ON!)
         SectionLabel("Alerts")
-        GroupedContainer(2, modifier = Modifier.staggeredEnter(4)) { i, shape ->
-            when (i) {
-                0 -> GroupedToggleTile(
-                    "Charge alert",
-                    shape,
-                    prefs.chargeAlert,
-                    { prefs.chargeAlert = it; prefs.setFlag("charge_fired", false); repo.bump() },
-                    subtitle = "At ${prefs.chargeAlertLevel}% while charging",
-                    icon = Icons.Rounded.Bolt,
-                    iconBg = sem.healthyContainer,
-                    iconTint = sem.onHealthyContainer,
-                    trailingAction = { TextButton(onClick = { showChargeTarget = true }) { Text("${prefs.chargeAlertLevel}%", style = MaterialTheme.typography.labelLarge.tabular()) } }
-                )
-                else -> GroupedToggleTile(
-                    "Temperature alert",
-                    shape,
-                    prefs.tempAlert,
-                    { prefs.tempAlert = it; prefs.setFlag("temp_fired", false); repo.bump() },
-                    subtitle = "At ${prefs.tempAlertC}°C · re-arms −2°C",
-                    icon = Icons.Rounded.Thermostat,
-                    iconBg = sem.cautionContainer,
-                    iconTint = sem.onCautionContainer,
-                    trailingAction = { TextButton(onClick = { showTempTarget = true }) { Text("${prefs.tempAlertC}°C", style = MaterialTheme.typography.labelLarge.tabular()) } }
-                )
-            }
+        Column(Modifier.fillMaxWidth().staggeredEnter(4), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            ExpandableAlertTile(
+                title = "Charge alert",
+                subtitle = if (prefs.chargeAlert) "Notify at ${prefs.chargeAlertLevel}% while charging" else "Off · tap toggle to pick target",
+                index = 0,
+                count = 2,
+                checked = prefs.chargeAlert,
+                onCheckedChange = { prefs.chargeAlert = it; prefs.setFlag("charge_fired", false); repo.bump() },
+                sliderLabel = "Alert level",
+                value = prefs.chargeAlertLevel.coerceIn(50, 100),
+                range = 50..100,
+                presets = listOf(60, 80, 90, 100),
+                format = { "$it%" },
+                onValueChange = { v -> prefs.chargeAlertLevel = v; prefs.setFlag("charge_fired", false); repo.bump() },
+                icon = Icons.Rounded.Bolt,
+                iconBg = sem.healthyContainer,
+                iconTint = sem.onHealthyContainer,
+                accentColor = MaterialTheme.colorScheme.primary,
+                onAccentColor = MaterialTheme.colorScheme.onPrimary
+            )
+            ExpandableAlertTile(
+                title = "Temperature alert",
+                subtitle = if (prefs.tempAlert) "Warn at ${prefs.tempAlertC}°C · re-arms −2°C" else "Off · tap toggle to pick limit",
+                index = 1,
+                count = 2,
+                checked = prefs.tempAlert,
+                onCheckedChange = { prefs.tempAlert = it; prefs.setFlag("temp_fired", false); repo.bump() },
+                sliderLabel = "Heat threshold",
+                value = prefs.tempAlertC.coerceIn(35, 50),
+                range = 35..50,
+                presets = listOf(38, 40, 42, 45),
+                format = { "$it°C" },
+                onValueChange = { v -> prefs.tempAlertC = v; prefs.setFlag("temp_fired", false); repo.bump() },
+                icon = Icons.Rounded.Thermostat,
+                iconBg = sem.cautionContainer,
+                iconTint = sem.onCautionContainer,
+                accentColor = sem.caution,
+                onAccentColor = if (sem.caution.luminance() > 0.45f) Color(0xFF2E1A00) else Color.White
+            )
         }
 
         // Overnight
@@ -206,15 +243,23 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
             }
         }
 
-        // Widgets & About
+        // Widgets & Help
         SectionLabel("Widgets & Help")
-        GroupedContainer(5) { i, shape ->
+        GroupedContainer(4) { i, shape ->
             when (i) {
                 0 -> GroupedActionTile("Home screen widgets", shape, subtitle = "6 solid Material 3 widgets", icon = Icons.Rounded.Widgets, onClick = { open("settings_widgets") })
                 1 -> GroupedActionTile("How it's measured", shape, subtitle = "Methods & weights", icon = Icons.Rounded.Shield, onClick = { open("how") })
                 2 -> GroupedActionTile("Send feedback", shape, subtitle = "Opens form in browser", icon = Icons.Rounded.Feedback, onClick = { open("settings_feedback") })
-                3 -> GroupedActionTile("Diagnostics", shape, subtitle = "Log, raw data & current calibration", icon = Icons.Rounded.BugReport, onClick = { open("settings_diagnostics") })
-                else -> GroupedActionTile("Phone & app info", shape, subtitle = "v1.0.0 · No internet permission", icon = Icons.Rounded.Smartphone, onClick = { open("settings_info") })
+                else -> GroupedActionTile("Diagnostics", shape, subtitle = "Log, raw data & current calibration", icon = Icons.Rounded.BugReport, onClick = { open("settings_diagnostics") })
+            }
+        }
+
+        // About
+        SectionLabel("About")
+        GroupedContainer(2) { i, shape ->
+            when (i) {
+                0 -> GroupedActionTile("About Battery Health", shape, subtitle = "v1.0.0 · App & developer", icon = Icons.Rounded.Info, iconBg = MaterialTheme.colorScheme.primaryContainer, iconTint = MaterialTheme.colorScheme.onPrimaryContainer, onClick = { open("settings_about") })
+                else -> GroupedActionTile("Phone & device info", shape, subtitle = "${Build.MODEL} · Android ${Build.VERSION.RELEASE}", icon = Icons.Rounded.Smartphone, onClick = { open("settings_info") })
             }
         }
 
@@ -263,16 +308,6 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
             },
             { showHideNotif = false }
         )
-    }
-    if (showChargeTarget) {
-        NumberDialog("Charge alert target", "Notify at", prefs.chargeAlertLevel.toString(), "%", "5–100%", onConfirm = { v ->
-            if (v in 5..100) { prefs.chargeAlertLevel = v; prefs.chargeAlert = true; prefs.setFlag("charge_fired", false); repo.bump() }
-        }, onDismiss = { showChargeTarget = false })
-    }
-    if (showTempTarget) {
-        NumberDialog("Temperature alert", "Notify at", prefs.tempAlertC.toString(), "°C", "30–70°C", onConfirm = { v ->
-            if (v in 30..70) { prefs.tempAlertC = v; prefs.tempAlert = true; prefs.setFlag("temp_fired", false); repo.bump() }
-        }, onDismiss = { showTempTarget = false })
     }
 }
 
@@ -530,6 +565,279 @@ fun DiagnosticsScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit)
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+fun AboutScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val currentVer = remember { AppUpdater.currentVersion(context) }
+    val currentCode = remember { AppUpdater.currentVersionCode(context) }
+    var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
+    var showNotes by remember { mutableStateOf<ReleaseInfo?>(null) }
+
+    fun triggerUpdateAction() {
+        when (val st = updateState) {
+            is UpdateState.Checking, is UpdateState.Downloading -> Unit
+            is UpdateState.Available -> {
+                val info = st.info
+                updateState = UpdateState.Downloading(info, 0f)
+                scope.launch {
+                    val res = AppUpdater.downloadApk(context, info) { p ->
+                        updateState = UpdateState.Downloading(info, p)
+                    }
+                    res.onSuccess { file ->
+                        updateState = UpdateState.Ready(info, file)
+                        val launched = AppUpdater.installApk(context, file)
+                        if (!launched) repo.showNotice("Allow installing updates, then tap again.")
+                    }.onFailure { err ->
+                        updateState = UpdateState.Error(err.localizedMessage ?: "Download failed.")
+                    }
+                }
+            }
+            is UpdateState.Ready -> {
+                val launched = AppUpdater.installApk(context, st.file)
+                if (!launched) repo.showNotice("Allow installing updates, then tap again.")
+            }
+            else -> {
+                updateState = UpdateState.Checking
+                scope.launch {
+                    val result = AppUpdater.checkForUpdate(context)
+                    updateState = result
+                    if (result is UpdateState.Available) showNotes = result.info
+                }
+            }
+        }
+    }
+
+    SubScreen(title = "About", subtitle = "Battery Health & developer", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        AppHero {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ExpressiveShapeBadge(
+                    shape = PolarShape.Cookie,
+                    bgColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    fgColor = MaterialTheme.colorScheme.primaryContainer,
+                    size = 64.dp,
+                    icon = Icons.Rounded.Bolt,
+                    iconFraction = 0.5f
+                )
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Battery Health",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GoogleSansDisplay, fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Text(
+                        "Version $currentVer ($currentCode)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Honest, local-first battery health and usage monitor reading Android's fuel gauge and power-supply stats directly on-device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Pill("Kotlin", MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f), MaterialTheme.colorScheme.onPrimaryContainer)
+                Pill("Compose", MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f), MaterialTheme.colorScheme.onPrimaryContainer)
+                Pill("Local Data", MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f), MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+        }
+
+        SectionLabel("About the app")
+        val updateSubtitle = when (val st = updateState) {
+            UpdateState.Idle -> "Tap to check GitHub releases"
+            UpdateState.Checking -> "Checking GitHub…"
+            is UpdateState.UpToDate -> "You're up to date (v${st.currentVersion})"
+            is UpdateState.Available -> "${st.info.tag} available · tap to download"
+            is UpdateState.Downloading -> "Downloading ${st.info.tag} · ${(st.progress * 100).roundToInt()}%"
+            is UpdateState.Ready -> "Ready to install ${st.info.tag} · tap to install"
+            is UpdateState.Error -> "${st.message} · tap to retry"
+        }
+        val updateValue = when (updateState) {
+            UpdateState.Idle -> "Check"
+            UpdateState.Checking -> "…"
+            is UpdateState.UpToDate -> "Latest"
+            is UpdateState.Available -> "Get"
+            is UpdateState.Downloading -> null
+            is UpdateState.Ready -> "Install"
+            is UpdateState.Error -> "Retry"
+        }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val isDownloading = updateState is UpdateState.Downloading
+            GroupedActionTile(
+                "Updates",
+                shape = groupedItemShape(0, 4, openBottom = isDownloading),
+                subtitle = updateSubtitle,
+                value = updateValue,
+                valueColor = if (updateState is UpdateState.Available || updateState is UpdateState.Ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                icon = Icons.Rounded.SystemUpdate,
+                iconBg = if (updateState is UpdateState.Available || updateState is UpdateState.Ready) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                iconTint = if (updateState is UpdateState.Available || updateState is UpdateState.Ready) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                onClick = ::triggerUpdateAction
+            )
+            androidx.compose.animation.AnimatedVisibility(visible = isDownloading) {
+                val p = (updateState as? UpdateState.Downloading)?.progress ?: 0f
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(groupedItemShape(0, 4, openTop = true))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+                ) {
+                    LinearWavyProgressIndicator(
+                        progress = { p },
+                        modifier = Modifier.fillMaxWidth().height(10.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.secondaryContainer,
+                        amplitude = { 0.85f },
+                        wavelength = 28.dp
+                    )
+                }
+            }
+            GroupedActionTile(
+                "Source code",
+                shape = groupedItemShape(1, 4),
+                subtitle = "github.com/naveenxd/BatteryHealth",
+                icon = Icons.Rounded.Code,
+                onClick = { Sharing.openUrl(context, "https://github.com/naveenxd/BatteryHealth") }
+            )
+            GroupedActionTile(
+                "Releases",
+                shape = groupedItemShape(2, 4),
+                subtitle = "Open GitHub releases page",
+                icon = Icons.Rounded.NewReleases,
+                onClick = { Sharing.openUrl(context, "https://github.com/naveenxd/BatteryHealth/releases") }
+            )
+            GroupedActionTile(
+                "Run setup again",
+                shape = groupedItemShape(3, 4),
+                subtitle = "Replay interactive welcome flow",
+                icon = Icons.Rounded.PlayCircle,
+                onClick = { repo.prefs.setupDone = false; repo.prefs.setupStep = 0; repo.bump() }
+            )
+        }
+
+        SectionLabel("About the developer")
+        AppCard(padding = PaddingValues(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                ExpressiveShapeBadge(
+                    shape = PolarShape.Sunny,
+                    bgColor = MaterialTheme.colorScheme.primary,
+                    fgColor = MaterialTheme.colorScheme.onPrimary,
+                    size = 56.dp,
+                    labelText = "N"
+                )
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Naveen.xD",
+                        style = MaterialTheme.typography.titleLarge.copy(fontFamily = GoogleSansDisplay, fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "Full Stack & Mobile Developer",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "Crafting high-performance web apps, native Android applications, and open-source tools with Vue, Flutter, Go, and Python.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        GroupedContainer(5) { i, shape ->
+            when (i) {
+                0 -> GroupedActionTile(
+                    "Portfolio", shape,
+                    subtitle = "nxd.devh.in",
+                    icon = Icons.Rounded.Language,
+                    onClick = { Sharing.openUrl(context, "https://nxd.devh.in") }
+                )
+                1 -> GroupedActionTile(
+                    "GitHub", shape,
+                    subtitle = "github.com/naveenxd",
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    onClick = { Sharing.openUrl(context, "https://github.com/naveenxd") }
+                )
+                2 -> GroupedActionTile(
+                    "Telegram", shape,
+                    subtitle = "t.me/Naveen_xD",
+                    icon = Icons.AutoMirrored.Rounded.Send,
+                    onClick = { Sharing.openUrl(context, "https://telegram.me/Naveen_xD") }
+                )
+                3 -> GroupedActionTile(
+                    "LinkedIn", shape,
+                    subtitle = "linkedin.com/in/naveen-xd",
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    onClick = { Sharing.openUrl(context, "https://linkedin.com/in/naveen-xd") }
+                )
+                else -> GroupedActionTile(
+                    "Email", shape,
+                    subtitle = "naveenxd@devh.in",
+                    icon = Icons.Rounded.Email,
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:naveenxd@devh.in")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.onFailure {
+                            Sharing.copy(context, "email", "naveenxd@devh.in")
+                            repo.showNotice("Email copied")
+                        }
+                    }
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        GroupedContainer(1) { _, shape ->
+            GroupedActionTile(
+                "Send feedback", shape,
+                subtitle = "Report a bug or suggest a feature",
+                icon = Icons.Rounded.Feedback,
+                onClick = { open("settings_feedback") }
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Battery data stays on your device. Internet is used only when you check GitHub for updates.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
+    }
+
+    showNotes?.let { info ->
+        AlertDialog(
+            onDismissRequest = { showNotes = null },
+            shape = RoundedCornerShape(32.dp),
+            title = { Text("Update available · ${info.tag}") },
+            text = {
+                Text(
+                    info.notes.ifBlank { "A new version of Battery Health is available on GitHub Releases." }.take(1200),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showNotes = null
+                    triggerUpdateAction()
+                }) { Text("Download") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNotes = null }) { Text("Later") }
+            }
+        )
+    }
+}
+
 @Composable
 fun PhoneInfoScreen(repo: AppRepo, onBack: () -> Unit) {
     val context = LocalContext.current
@@ -537,8 +845,8 @@ fun PhoneInfoScreen(repo: AppRepo, onBack: () -> Unit) {
         Spacer(Modifier.height(6.dp))
         AppHero {
             Text("BATTERY HEALTH", style = MaterialTheme.typography.labelMedium, letterSpacing = 1.2.sp)
-            Text("v1.0.0 (1)", style = MaterialTheme.typography.headlineMedium)
-            Text("${context.packageName} · Offline · No ads", style = MaterialTheme.typography.bodySmall)
+            Text("v${AppUpdater.currentVersion(context)} (${AppUpdater.currentVersionCode(context)})", style = MaterialTheme.typography.headlineMedium)
+            Text("${context.packageName} · Local data · No ads", style = MaterialTheme.typography.bodySmall)
         }
         SectionLabel("Device")
         val rows = listOf(
