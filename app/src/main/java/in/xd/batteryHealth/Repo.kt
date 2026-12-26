@@ -1,0 +1,911 @@
+package `in`.xd.batteryHealth
+
+import android.app.AppOpsManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import android.provider.Settings
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+class AppRepo private constructor(context: Context) {
+    private val appContext = context.applicationContext
+    val prefs = Prefs(appContext)
+
+    var uiVersion by mutableStateOf(0)
+        private set
+    var snapshot by mutableStateOf(BatteryReader.read(appContext, prefs))
+        private set
+    var readings by mutableStateOf(Reading.decode(prefs.readings))
+        private set
+    var sessions by mutableStateOf(ChargeSession.decode(prefs.sessions))
+        private set
+    var activeSession by mutableStateOf(prefs.activeSession?.let { runCatching { ChargeSession.fromJson(JSONObject(it)) }.getOrNull() })
+        private set
+    var discharges by mutableStateOf(DischargeRecord.decode(prefs.discharges))
+        private set
+    var activeDischarge by mutableStateOf(prefs.activeDischarge?.let { runCatching { DischargeRecord.fromJson(JSONObject(it)) }.getOrNull() })
+        private set
+    var lastDischarge by mutableStateOf(prefs.lastDischarge?.let { runCatching { DischargeRecord.fromJson(JSONObject(it)) }.getOrNull() })
+        private set
+    var capResults by mutableStateOf(CapResult.decode(prefs.capResults))
+        private set
+    var capRun by mutableStateOf(prefs.capRun?.let { runCatching { CapRun.fromJson(JSONObject(it)) }.getOrNull() })
+        private set
+    var nights by mutableStateOf(NightRecord.decode(prefs.nights))
+        private set
+    var lifeResults by mutableStateOf(LifeResult.decode(prefs.lifeResults))
+        private set
+    var advancedStats by mutableStateOf(prefs.statsJson?.let { runCatching { AdvancedStats.fromJson(JSONObject(it)) }.getOrNull() })
+        private set
+    var health by mutableStateOf(HealthResult(null, null, null, "Real Health", "", emptyList()))
+        private set
+    var care by mutableStateOf(CareScore(null, "Not enough data", 0, emptyList()))
+        private set
+    var wear by mutableStateOf(Calc.WearEstimate(false))
+        private set
+    var cpuTemp by mutableStateOf<Double?>(null)
+        private set
+    var thermalStatus by mutableStateOf(0)
+        private set
+    var notice by mutableStateOf<String?>(null)
+        private set
+    var lastTickElapsed = 0L
+    private var lastTickUptime = 0L
+    private var lastTickWall = 0L
+    private var lastScreenOn = true
+    private var lastPointsAt = 0L
+    private var lastTimelineAt = 0L
+    private var lastWidgetUpdate = 0L
+    private var timelineCache: List<TimelinePoint> = TimelinePoint.decode(prefs.timelinePoints)
+
+    init {
+        recompute()
+        if (prefs.activeDischarge == null) prefs.activeDischarge = null
+    }
+
+    fun appContextCompat(): Context = appContext
+    fun clearNotice() { notice = null }
+    fun showNotice(msg: String) { notice = msg }
+
+    @Synchronized
+    fun recompute() {
+        health = Calc.computeHealth(snapshot, readings, sessions, capResults)
+        care = Calc.careScore(sessions, prefs)
+        wear = Calc.wearEstimate(health.healthPct, snapshot.chip.cycles, readings)
+        thermalStatus = Calc.thermalStatus(appContext)
+        uiVersion++
+    }
+
+    fun bump() { recompute() }
+
+    fun diag(message: String) {
+        val ts = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
+        val line = "$ts $message\n"
+        val log = (prefs.diagLog + line).takeLast(24000)
+        prefs.diagLog = log
+        runCatching {
+            val f = File(appContext.filesDir, "diag.log")
+            if (f.length() > 200_000) {
+                val old = File(appContext.filesDir, "diag.old.log")
+                if (old.exists()) old.delete()
+                f.renameTo(old)
+            }
+            f.appendText(line)
+        }
+    }
+
+    private fun saveReadings(list: List<Reading>) {
+        val trimmed = list.sortedBy { it.ts }.takeLast(30)
+        readings = trimmed
+        prefs.readings = Reading.encode(trimmed)
+    }
+
+    private fun saveSessions(list: List<ChargeSession>) {
+        val trimmed = list.sortedBy { it.end }.takeLast(100)
+        sessions = trimmed
+        prefs.sessions = ChargeSession.encode(trimmed)
+    }
+
+    private fun saveDischarges(list: List<DischargeRecord>) {
+        val trimmed = list.sortedBy { it.end }.takeLast(40)
+        discharges = trimmed
+        prefs.discharges = DischargeRecord.encode(trimmed)
+    }
+
+    private fun saveCapResults(list: List<CapResult>) {
+        val trimmed = list.sortedBy { it.t }.takeLast(20)
+        capResults = trimmed
+        prefs.capResults = CapResult.encode(trimmed)
+    }
+
+    private fun saveNights(list: List<NightRecord>) {
+        val trimmed = list.sortedBy { it.createdAt }.takeLast(14)
+        nights = trimmed
+        prefs.nights = NightRecord.encode(trimmed)
+    }
+
+    private fun saveLifeResults(list: List<LifeResult>) {
+        val trimmed = list.sortedBy { it.t }.takeLast(50)
+        lifeResults = trimmed
+        prefs.lifeResults = LifeResult.encode(trimmed)
+    }
+
+    private fun saveActiveSession(s: ChargeSession?) {
+        activeSession = s
+        prefs.activeSession = s?.toJson()?.toString()
+    }
+
+    private fun saveActiveDischarge(r: DischargeRecord?) {
+        activeDischarge = r
+        prefs.activeDischarge = r?.toJson()?.toString()
+    }
+
+    private fun persistDischargePoints(points: JSONArray) {
+        prefs.dischargePoints = points.toString()
+    }
+
+    fun dischargePoints(): JSONArray = try { JSONArray(prefs.dischargePoints) } catch (_: Throwable) { JSONArray() }
+    fun lastDischargePoints(): JSONArray = try { JSONArray(prefs.lastDischargePoints) } catch (_: Throwable) { JSONArray() }
+
+    private fun appendTimelinePoint(now: Long, level: Int, charging: Boolean, screenOn: Boolean, watts: Double, tempC: Double, force: Boolean = false) {
+        val last = timelineCache.lastOrNull()
+        val shouldAdd = force || last == null ||
+            now - last.ts >= 60_000L ||
+            last.level != level ||
+            last.charging != charging ||
+            last.screenOn != screenOn
+        if (!shouldAdd) return
+        val next = (timelineCache + TimelinePoint(now, level.coerceIn(0, 100), charging, screenOn, watts, tempC)).takeLast(600)
+        timelineCache = next
+        prefs.timelinePoints = TimelinePoint.encode(next)
+        lastTimelineAt = now
+    }
+
+    /** Returns combined charging + discharging timeline points for the AccuBattery-style Usage graph. */
+    fun unifiedTimeline(): List<TimelinePoint> {
+        val map = LinkedHashMap<Long, TimelinePoint>()
+        fun addPoint(p: TimelinePoint) {
+            val bucket = (p.ts / 15_000L) * 15_000L
+            map[bucket] = p
+        }
+        // Seed from legacy discharge points if present
+        listOf(lastDischargePoints(), dischargePoints()).forEach { arr ->
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONArray(i) ?: continue
+                val ts = a.optLong(0, 0L)
+                if (ts <= 0L) continue
+                addPoint(TimelinePoint(ts, a.optInt(1, 0).coerceIn(0, 100), charging = false, screenOn = a.optInt(2, 0) == 1))
+            }
+        }
+        // Seed from recent charge sessions (last 36h)
+        val cutoff = System.currentTimeMillis() - 36L * 3_600_000L
+        (sessions + listOfNotNull(activeSession)).filter { it.end >= cutoff || it.start >= cutoff }.forEach { s ->
+            if (s.samples.isNotEmpty()) {
+                s.samples.forEach { sm ->
+                    addPoint(TimelinePoint(sm.t, sm.level.coerceIn(0, 100), charging = true, screenOn = false, watts = sm.watts, tempC = sm.tempC))
+                }
+            } else {
+                addPoint(TimelinePoint(s.start, s.startLevel.coerceIn(0, 100), charging = true, screenOn = false, watts = s.avgW, tempC = s.maxTemp))
+                addPoint(TimelinePoint(s.end, s.endLevel.coerceIn(0, 100), charging = true, screenOn = false, watts = s.avgW, tempC = s.maxTemp))
+            }
+        }
+        // Overlay live unified timeline points (highest fidelity)
+        timelineCache.forEach { addPoint(it) }
+        val sorted = map.values.sortedBy { it.ts }
+        // Keep the latest point anchored at current snapshot if valid
+        val s = snapshot
+        val curLevel = s.level
+        return if (curLevel != null && (sorted.isEmpty() || s.ts - sorted.last().ts >= 5_000L || sorted.last().level != curLevel)) {
+            sorted + TimelinePoint(s.ts, curLevel.coerceIn(0, 100), s.charging, lastScreenOn, s.powerW ?: 0.0, s.tempC ?: 0.0)
+        } else sorted
+    }
+
+    /** Returns exact screen-on ms using UsageEvents when granted, falling back to monitor-tracked timestamp accumulation. */
+    fun accurateScreenOnMs(rec: DischargeRecord, now: Long): Long {
+        val tracked = rec.liveScreenOnMs(now)
+        val endRef = if (rec.end > 0L) rec.end else now
+        if (rec.end == 0L) {
+            val fromUsage = UsageReader.totalScreenOnMs(appContext, rec.start)
+            if (fromUsage != null && fromUsage > tracked) {
+                return fromUsage.coerceAtMost((endRef - rec.start).coerceAtLeast(0L))
+            }
+        }
+        return tracked.coerceAtMost(rec.liveTotalMs(now).coerceAtLeast(tracked))
+    }
+
+    @Synchronized
+    fun onScreenChanged(screenOn: Boolean) {
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val uptime = SystemClock.uptimeMillis()
+        val snap = BatteryReader.read(appContext, prefs)
+        snapshot = snap
+        val active = activeDischarge
+        if (!snap.plugged && active != null && active.end == 0L) {
+            val refTs = if (active.lastScreenChangeTs > 0L) active.lastScreenChangeTs else now
+            val delta = (now - refTs).coerceAtLeast(0L)
+            val deep = active.liveDeepSleepMs(elapsed, uptime)
+            val updated = active.copy(
+                endLevel = snap.level ?: active.endLevel,
+                screenOnMs = active.screenOnMs + if (active.screenOnNow) delta else 0L,
+                screenOffMs = active.screenOffMs + if (!active.screenOnNow) delta else 0L,
+                deepSleepMs = deep,
+                totalMs = (now - active.start).coerceAtLeast(0L),
+                screenOnNow = screenOn,
+                lastScreenChangeTs = now
+            )
+            saveActiveDischarge(updated)
+            snap.level?.let { lvl ->
+                appendPoint(dischargePoints(), now, lvl, screenOn)
+                appendTimelinePoint(now, lvl, charging = false, screenOn = screenOn, watts = snap.powerW ?: 0.0, tempC = snap.tempC ?: 0.0, force = true)
+            }
+        } else if (snap.level != null) {
+            appendTimelinePoint(now, snap.level, charging = snap.charging, screenOn = screenOn, watts = snap.powerW ?: 0.0, tempC = snap.tempC ?: 0.0, force = true)
+        }
+        if (lastScreenOn != screenOn) {
+            handleScreenTransition(now, elapsed, uptime, snap, screenOn)
+            lastScreenOn = screenOn
+        }
+        recompute()
+    }
+
+    private fun appendPoint(points: JSONArray, now: Long, level: Int, screenOn: Boolean) {
+        val last = if (points.length() > 0) points.optJSONArray(points.length() - 1) else null
+        val lastTs = last?.optLong(0) ?: 0L
+        val lastLevel = last?.optInt(1, -1) ?: -1
+        if (points.length() == 0 || now - lastTs >= 60_000L || lastLevel != level) {
+            points.put(JSONArray().put(now).put(level).put(if (screenOn) 1 else 0))
+            while (points.length() > 240) points.remove(0)
+            persistDischargePoints(points)
+        }
+    }
+
+    private fun dayKey(now: Long): String = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(now))
+
+    private fun addFullTime(now: Long, dt: Long) {
+        if (dt <= 0) return
+        val key = "full_ms_${dayKey(now)}"
+        prefs.putLong(key, prefs.getLong(key, 0L) + dt)
+    }
+
+    private fun coversNightWindow(start: Long, end: Long): Boolean {
+        val c = Calendar.getInstance().apply { timeInMillis = start }
+        val startHour = c.get(Calendar.HOUR_OF_DAY)
+        val ws = Calendar.getInstance().apply {
+            timeInMillis = start
+            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            if (startHour >= 12) add(Calendar.DAY_OF_YEAR, 1)
+        }.timeInMillis
+        val we = ws + 5 * 3_600_000L + 59 * 60_000L
+        return start <= ws && end >= we
+    }
+
+    @Synchronized
+    fun tick() {
+        val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val uptime = SystemClock.uptimeMillis()
+        val dtElapsed = if (lastTickElapsed > 0) (elapsed - lastTickElapsed).coerceAtLeast(0) else 0L
+        val dtUptime = if (lastTickUptime > 0) (uptime - lastTickUptime).coerceAtLeast(0) else 0L
+        val dtWall = if (lastTickWall > 0) (now - lastTickWall).coerceAtLeast(0) else 0L
+        val snap = BatteryReader.read(appContext, prefs)
+        snapshot = snap
+        cpuTemp = BatteryReader.readCpuTemp()
+        thermalStatus = Calc.thermalStatus(appContext)
+        val level = snap.level
+        val counter = snap.counterMah
+        val screenOn = try {
+            (appContext.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+        } catch (_: Throwable) { true }
+
+        // 1. Save full-charge readings (100% with charge counter).
+        if (level != null && level >= 100 && counter != null && counter > 0) {
+            val last = readings.lastOrNull()
+            if (last == null || now - last.ts >= 3_600_000L || abs(last.mah - counter) >= 5) {
+                saveReadings(readings + Reading(now, counter))
+                diag("saved full-charge reading ${counter} mAh")
+            }
+        }
+
+        // 2. Charge session tracking.
+        val chargingSession = snap.plugged && snap.status != 4
+        if (chargingSession && level != null) {
+            val w = snap.powerW ?: 0.0
+            val temp = snap.tempC ?: 0.0
+            val mah = counter ?: 0
+            val current = activeSession
+            if (current == null) {
+                saveActiveSession(ChargeSession(
+                    start = now, end = now, startLevel = level, endLevel = level,
+                    startMah = mah, endMah = mah, peakW = w, sumW = w, nW = 1, maxTemp = temp,
+                    plug = snap.plug, samples = listOf(Sample(now, level, w, temp, mah))
+                ))
+            } else {
+                val samples = if (current.samples.isEmpty() || now - current.samples.last().t >= 10_000L) {
+                    (current.samples + Sample(now, level, w, temp, mah)).takeLast(3000)
+                } else current.samples
+                saveActiveSession(current.copy(
+                    end = now, endLevel = level, endMah = if (mah > 0) mah else current.endMah,
+                    peakW = max(current.peakW, w), sumW = current.sumW + w, nW = current.nW + 1,
+                    maxTemp = max(current.maxTemp, temp), plug = snap.plug, samples = samples
+                ))
+            }
+        } else if (activeSession != null) {
+            val s = activeSession!!
+            if (s.end - s.start >= 60_000L && (s.endLevel > s.startLevel || s.endMah > s.startMah)) {
+                saveSessions(sessions + s)
+                diag("charge session saved ${s.startLevel}% -> ${s.endLevel}%, cap=${s.capacityMah}")
+            }
+            saveActiveSession(null)
+        }
+
+        // 3. Discharge tracking (Doze-safe timestamp + elapsed/uptime accounting).
+        if (!snap.plugged && level != null) {
+            val active = activeDischarge
+            if (active == null) {
+                val rec = DischargeRecord(
+                    start = now, end = 0L, startLevel = level, endLevel = level,
+                    screenOnMs = 0L, screenOffMs = 0L, deepSleepMs = 0L, totalMs = 0L,
+                    fullUnplug = level >= 100,
+                    screenOnNow = screenOn, lastScreenChangeTs = now,
+                    startElapsed = elapsed, startUptime = uptime
+                )
+                saveActiveDischarge(rec)
+                prefs.lastUnplugMs = now
+                val pts = JSONArray()
+                persistDischargePoints(pts)
+                appendPoint(pts, now, level, screenOn)
+                appendTimelinePoint(now, level, charging = false, screenOn = screenOn, watts = snap.powerW ?: 0.0, tempC = snap.tempC ?: 0.0, force = true)
+                lastPointsAt = now
+            } else if (active.end == 0L) {
+                val refTs = if (active.lastScreenChangeTs > 0L) active.lastScreenChangeTs else now
+                val delta = (now - refTs).coerceAtLeast(0L)
+                val nextScreenOnMs = active.screenOnMs + if (active.screenOnNow) delta else 0L
+                val nextScreenOffMs = active.screenOffMs + if (!active.screenOnNow) delta else 0L
+                val startEl = if (active.startElapsed > 0L) active.startElapsed else elapsed
+                val startUp = if (active.startUptime > 0L) active.startUptime else uptime
+                val deep = ((elapsed - startEl) - (uptime - startUp)).coerceAtLeast(0L)
+                val total = (now - active.start).coerceAtLeast(0L)
+                val updated = active.copy(
+                    endLevel = level,
+                    screenOnMs = nextScreenOnMs,
+                    screenOffMs = nextScreenOffMs,
+                    deepSleepMs = deep,
+                    totalMs = total,
+                    screenOnNow = screenOn,
+                    lastScreenChangeTs = now,
+                    startElapsed = startEl,
+                    startUptime = startUp
+                )
+                saveActiveDischarge(updated)
+                if (now - lastPointsAt >= 60_000L || updated.totalMs == 0L) {
+                    val pts = dischargePoints()
+                    appendPoint(pts, now, level, screenOn)
+                    lastPointsAt = now
+                }
+                appendTimelinePoint(now, level, charging = false, screenOn = screenOn, watts = snap.powerW ?: 0.0, tempC = snap.tempC ?: 0.0)
+            }
+        } else if (snap.plugged && activeDischarge != null && activeDischarge!!.end == 0L) {
+            val active = activeDischarge!!
+            val refTs = if (active.lastScreenChangeTs > 0L) active.lastScreenChangeTs else now
+            val delta = (now - refTs).coerceAtLeast(0L)
+            val flushedOn = active.screenOnMs + if (active.screenOnNow) delta else 0L
+            val flushedOff = active.screenOffMs + if (!active.screenOnNow) delta else 0L
+            val deep = if (active.startElapsed > 0L) {
+                ((elapsed - active.startElapsed) - (uptime - active.startUptime)).coerceAtLeast(0L)
+            } else active.deepSleepMs
+            val usageScreenOn = UsageReader.totalScreenOnMs(appContext, active.start)
+            val finalScreenOn = if (usageScreenOn != null && usageScreenOn > flushedOn) {
+                usageScreenOn.coerceAtMost((now - active.start).coerceAtLeast(0L))
+            } else flushedOn
+            val total = (now - active.start).coerceAtLeast(0L)
+            val rec = active.copy(
+                end = now,
+                endLevel = level ?: active.endLevel,
+                screenOnMs = finalScreenOn,
+                screenOffMs = (total - finalScreenOn).coerceAtLeast(flushedOff.coerceAtLeast(0L)),
+                deepSleepMs = deep.coerceAtMost(total),
+                totalMs = total,
+                fullUnplug = active.startLevel >= 100,
+                endElapsed = elapsed,
+                endUptime = uptime
+            )
+            if (rec.totalMs >= 60_000L || rec.end - rec.start >= 60_000L) {
+                val withApps = rec.copy(
+                    apps = advancedStats?.apps?.take(10) ?: emptyList(),
+                    screenApps = usageScreenApps(rec.start).take(10)
+                )
+                saveDischarges(discharges + withApps)
+                lastDischarge = withApps
+                prefs.lastDischarge = withApps.toJson().toString()
+                prefs.lastDischargePoints = prefs.dischargePoints
+                diag("discharge saved ${withApps.startLevel}% -> ${withApps.endLevel}%, screen-on ${withApps.screenOnMs}ms, deep ${withApps.deepSleepMs}ms")
+            }
+            saveActiveDischarge(null)
+            prefs.lastUnplugMs = 0L
+            if (level != null) {
+                appendTimelinePoint(now, level, charging = snap.charging, screenOn = screenOn, watts = snap.powerW ?: 0.0, tempC = snap.tempC ?: 0.0, force = true)
+            }
+        } else if (snap.plugged && level != null) {
+            appendTimelinePoint(now, level, charging = snap.charging, screenOn = screenOn, watts = snap.powerW ?: 0.0, tempC = snap.tempC ?: 0.0)
+        }
+
+        // 4. Full discharge capacity test.
+        if (capRun != null && level != null) {
+            val run = capRun!!
+            val mah = counter ?: 0
+            val delivered = if (run.startMah > 0 && mah > 0) max(0, run.startMah - mah) else 0
+            val updated = run.copy(
+                lastTs = now, lastLevel = level, lastMah = mah, latestLevel = level,
+                usedMah = delivered, measuredMah = if (run.startMah > 0 && mah > 0) delivered else 0,
+                elapsedMs = now - run.start
+            )
+            capRun = updated
+            prefs.capRun = updated.toJson().toString()
+            val drop = run.startLevel - level
+            if (drop >= 50 && delivered > 0) {
+                val capacity = (delivered * 100.0 / drop).roundToInt()
+                if (capacity in 500..30000) {
+                    val result = CapResult(now, run.startLevel, level, delivered, capacity, (now - run.start) / 3_600_000.0, delivered)
+                    saveCapResults(capResults + result)
+                    diag("discharge capacity test saved ${capacity} mAh after ${drop}% drop")
+                    notice = "Discharge test saved: ${Calc.fmtInt(capacity)} mAh"
+                }
+                capRun = null
+                prefs.capRun = null
+            } else if (snap.plugged) {
+                if (drop >= 50 && delivered > 0) {
+                    val capacity = (delivered * 100.0 / drop).roundToInt()
+                    if (capacity in 500..30000) {
+                        saveCapResults(capResults + CapResult(now, run.startLevel, level, delivered, capacity, (now - run.start) / 3_600_000.0, delivered))
+                    }
+                }
+                capRun = null
+                prefs.capRun = null
+                notice = "Discharge test ended: plug-in stops the test before 50% drop"
+            }
+        } else if (capRun != null && snap.plugged) {
+            capRun = null
+            prefs.capRun = null
+            notice = "Discharge test ended when charger was plugged in"
+        }
+
+        // 5. Screen transition / automatic overnight drain.
+        if (lastScreenOn != screenOn) {
+            handleScreenTransition(now, elapsed, uptime, snap, screenOn)
+            lastScreenOn = screenOn
+        }
+        if (!screenOn && prefs.nightCand != null) {
+            // While screen is on but not yet 2 minutes, check finalize.
+        }
+        if (screenOn && prefs.nightCand != null) {
+            val cand = readCand()
+            if (cand != null && cand.has("ps")) {
+                val ps = cand.optLong("ps")
+                if (now - ps >= 2 * 60_000L) {
+                    finalizeCand(cand)
+                    prefs.nightCand = null
+                }
+            }
+        }
+
+        // 6. Battery Life Test auto-finish if plugged.
+        if (prefs.lifeStart > 0 && snap.plugged) {
+            stopLifeTest(isAuto = true)
+        }
+
+        // 7. Alerts.
+        if (snap.plugged) {
+            if (prefs.chargeAlert && level != null && level >= prefs.chargeAlertLevel && !prefs.flag("charge_fired")) {
+                prefs.setFlag("charge_fired", true)
+                Notifications.chargeAlert(appContext, level, prefs.chargeAlertLevel)
+                diag("charge alert fired at $level%")
+            }
+        } else if (prefs.flag("charge_fired")) {
+            prefs.setFlag("charge_fired", false)
+        }
+        val temp = snap.tempC
+        if (temp != null) {
+            if (prefs.tempAlert && temp >= prefs.tempAlertC && !prefs.flag("temp_fired")) {
+                prefs.setFlag("temp_fired", true)
+                Notifications.tempAlert(appContext, temp, prefs.tempAlertC)
+                diag("temperature alert fired at $temp°C")
+            } else if (prefs.flag("temp_fired") && temp < prefs.tempAlertC - 2) {
+                prefs.setFlag("temp_fired", false)
+            }
+        }
+
+        // 8. Time at 100% (Doze-safe up to 15 min interval).
+        if (snap.plugged && level != null && level >= 100 && dtElapsed in 1..900_000L) {
+            addFullTime(now, dtElapsed)
+        }
+
+        lastTickElapsed = elapsed
+        lastTickUptime = uptime
+        lastTickWall = now
+        recompute()
+        if (prefs.monitor) {
+            runCatching { Notifications.showMonitor(appContext, this, snap, prefs) }
+        }
+        if (now - lastWidgetUpdate >= 15_000L) {
+            lastWidgetUpdate = now
+            runCatching { WidgetUpdater.updateAll(appContext) }
+        }
+    }
+
+    private fun readCand(): JSONObject? = try {
+        prefs.nightCand?.let { JSONObject(it) }
+    } catch (_: Throwable) { null }
+
+    private fun handleScreenTransition(now: Long, elapsed: Long, uptime: Long, snap: Snapshot, screenOn: Boolean) {
+        val cand = readCand()
+        if (screenOn && cand != null) {
+            // Start a potential quick check. Do not finalize until it lasts 2 minutes.
+            if (!cand.has("ps")) {
+                cand.put("ps", now)
+                cand.put("pes", elapsed)
+                cand.put("pus", uptime)
+                cand.put("pl", snap.level ?: cand.optInt("l"))
+                cand.put("pm", snap.counterMah ?: cand.optInt("m"))
+                prefs.nightCand = cand.toString()
+            }
+        } else if (!screenOn && cand != null) {
+            if (cand.has("ps")) {
+                val ps = cand.optLong("ps")
+                val pause = now - ps
+                if (pause < 2 * 60_000L) {
+                    cand.put("w", cand.optInt("w", 0) + 1)
+                    cand.remove("ps"); cand.remove("pes"); cand.remove("pus"); cand.remove("pl"); cand.remove("pm")
+                    prefs.nightCand = cand.toString()
+                } else {
+                    prefs.nightCand = null
+                }
+            }
+        } else if (!screenOn && cand == null && prefs.nightAuto && !snap.plugged && snap.level != null) {
+            val c = JSONObject()
+                .put("s", now).put("l", snap.level).put("m", snap.counterMah ?: 0)
+                .put("w", 0).put("es", elapsed).put("us", uptime)
+            prefs.nightCand = c.toString()
+        }
+    }
+
+    private fun finalizeCand(cand: JSONObject) {
+        val start = cand.optLong("s")
+        val end = cand.optLong("ps", 0L)
+        if (end <= start) return
+        val dur = end - start
+        if (dur < 3 * 3_600_000L) return
+        if (!coversNightWindow(start, end)) return
+        val es = cand.optLong("es", 0L)
+        val us = cand.optLong("us", 0L)
+        val pes = cand.optLong("pes", 0L)
+        val pus = cand.optLong("pus", 0L)
+        val elapsedTotal = (pes - es).coerceAtLeast(1L)
+        val awake = (pus - us).coerceIn(0L, elapsedTotal)
+        val deepPct = ((elapsedTotal - awake).toDouble() / elapsedTotal * 100.0).coerceIn(0.0, 100.0)
+        val startLevel = cand.optInt("l")
+        val endLevel = cand.optInt("pl", startLevel)
+        val startMah = cand.optInt("m", 0)
+        val endMah = cand.optInt("pm", startMah)
+        val usedMah = if (startMah > 0 && endMah > 0) max(0, startMah - endMah) else 0
+        val hours = dur / 3_600_000.0
+        val levelDrop = max(0, startLevel - endLevel)
+        val original = snapshot.capacityMah
+        val rate = if (usedMah > 0 && original != null && original > 0) {
+            usedMah.toDouble() / original * 100.0 / hours
+        } else levelDrop.toDouble() / hours
+        val night = NightRecord(
+            start = start, end = end, startLevel = startLevel, endLevel = endLevel,
+            usedMah = usedMah, rate = rate, wakeChecks = cand.optInt("w", 0),
+            deepSleepPct = deepPct, createdAt = System.currentTimeMillis()
+        )
+        saveNights(nights + night)
+        if (prefs.nightNotify) Notifications.morningSummary(appContext, night)
+        diag("overnight saved rate=${Calc.fmtNumber(rate)}%/h deep=${Calc.fmtNumber(deepPct, 0)}%")
+    }
+
+    private fun usageScreenApps(since: Long): List<AppUse> {
+        val map = UsageReader.screenTimeByPackage(appContext, since)
+        return map.entries.sortedByDescending { it.value }.filter { it.value >= 60_000L }.map {
+            AppUse(it.key, UsageReader.label(appContext, it.key), 0.0, it.value)
+        }
+    }
+
+    fun usageScreenAppsNow(): List<AppUse> {
+        val since = activeDischarge?.start ?: lastDischarge?.start ?: (System.currentTimeMillis() - 24 * 3_600_000L)
+        return usageScreenApps(since)
+    }
+
+    fun parseAdvanced(text: String, source: String): String {
+        val stats = AdvancedParser.parse(appContext, text, source)
+        val looksLikeCheckin = text.contains(",vers,") || text.contains(",pws,") || text.contains(",pwi,")
+        if (!looksLikeCheckin) {
+            return "That is not a batterystats checkin file. Save the output of dumpsys batterystats --checkin."
+        }
+        advancedStats = stats
+        prefs.statsJson = stats.toJson().toString()
+        diag("advanced stats loaded from $source: ${stats.apps.size} apps, ${stats.wakelocks.size} wakelocks")
+        bump()
+        return if (stats.apps.isEmpty() && stats.wakelocks.isEmpty())
+            "Loaded battery stats, but there is no app use since the last full charge yet."
+        else "Loaded ${stats.apps.size} apps and ${stats.wakelocks.size} wakelocks."
+    }
+
+    fun saveAdvanced(stats: AdvancedStats, source: String) {
+        advancedStats = stats
+        prefs.statsJson = stats.toJson().toString()
+        diag("advanced stats loaded from $source: ${stats.apps.size} apps, ${stats.wakelocks.size} wakelocks")
+        bump()
+    }
+
+    // ── Tests ────────────────────────────────────────────────────────────────
+
+    fun startCapTest(): String? {
+        val s = snapshot
+        if (s.plugged) return "Unplug the charger first."
+        if (s.level != 100) return "Charge to 100% first, then unplug and start the test."
+        if (s.counterMah == null || s.counterMah <= 0) return "Charge counter is not available on this phone."
+        if (capRun != null) return "A discharge test is already running."
+        val run = CapRun(System.currentTimeMillis(), 100, s.counterMah, System.currentTimeMillis(), 100, s.counterMah, 100, 0, 0, 0)
+        capRun = run
+        prefs.capRun = run.toJson().toString()
+        diag("discharge capacity test started")
+        bump()
+        return null
+    }
+
+    fun stopCapTest() {
+        val run = capRun ?: return
+        val level = snapshot.level
+        val mah = snapshot.counterMah
+        if (level != null && mah != null && run.startMah > 0) {
+            val delivered = max(0, run.startMah - mah)
+            val drop = run.startLevel - level
+            if (drop >= 50 && delivered > 0) {
+                val capacity = (delivered * 100.0 / drop).roundToInt()
+                if (capacity in 500..30000) {
+                    saveCapResults(capResults + CapResult(
+                        System.currentTimeMillis(), run.startLevel, level, delivered, capacity,
+                        (System.currentTimeMillis() - run.start) / 3_600_000.0, delivered
+                    ))
+                    notice = "Discharge test saved: ${fmt(capacity)} mAh"
+                }
+            } else {
+                notice = "Discharge test discarded: needs at least a 50% drop."
+            }
+        }
+        capRun = null
+        prefs.capRun = null
+        bump()
+    }
+
+    fun startLifeTest(): String? {
+        val s = snapshot
+        if (s.plugged) return "Unplug the charger before starting the test."
+        if (s.level == null) return "Battery level is not available."
+        if (prefs.lifeStart > 0) return "A battery life test is already running."
+        prefs.lifeStart = System.currentTimeMillis()
+        prefs.lifeLevel = s.level
+        applyTestBrightness()
+        diag("battery life test started at ${s.level}%")
+        bump()
+        return null
+    }
+
+    fun stopLifeTest(isAuto: Boolean = false) {
+        val start = prefs.lifeStart
+        if (start <= 0) return
+        val level = snapshot.level
+        val startLevel = prefs.lifeLevel
+        val elapsedMin = (System.currentTimeMillis() - start) / 60_000.0
+        val used = if (level != null) max(0, startLevel - level) else 0
+        if (elapsedMin >= 15.0 && used >= 1) {
+            val hours = elapsedMin / 60.0
+            val rate = used / hours
+            val projected = if (rate > 0) (100.0 / rate * 3_600_000L).toLong() else 0L
+            val result = LifeResult(
+                t = System.currentTimeMillis(), device = "${Build.MANUFACTURER} ${Build.MODEL}",
+                minutes = elapsedMin, usedPct = used, ratePerHour = rate, projectedMs = projected,
+                brightness = if (prefs.brightSaved) prefs.brightValue else -1
+            )
+            saveLifeResults(lifeResults + result)
+            notice = "Battery life test saved."
+            diag("life test saved ${Calc.fmtNumber(rate)}%/h from ${Calc.fmtNumber(elapsedMin, 1)} min")
+        } else {
+            notice = if (isAuto) "Life test ended when charger was plugged in."
+            else "Life test discarded: needs at least 15 minutes and 1% battery used."
+        }
+        prefs.lifeStart = 0L
+        restoreTestBrightness()
+        bump()
+    }
+
+    private fun applyTestBrightness() {
+        try {
+            if (Settings.System.canWrite(appContext)) {
+                if (!prefs.brightSaved) {
+                    prefs.brightMode = Settings.System.getInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0)
+                    prefs.brightValue = Settings.System.getInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
+                    prefs.brightSaved = true
+                }
+                Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+                val max = 255
+                // ~50% of the brightness range; preserve the system max where reported.
+                val target = (max * 0.5).roundToInt()
+                Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS, target)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun restoreTestBrightness() {
+        try {
+            if (prefs.brightSaved && Settings.System.canWrite(appContext)) {
+                Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS, prefs.brightValue)
+                Settings.System.putInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, prefs.brightMode)
+            }
+        } catch (_: Throwable) {}
+        prefs.brightSaved = false
+    }
+
+    fun startManualDrain() {
+        val s = snapshot
+        prefs.drainStart = System.currentTimeMillis()
+        prefs.drainLevel = s.level ?: 0
+        prefs.drainMah = s.counterMah ?: -1
+        bump()
+    }
+
+    fun stopManualDrain() {
+        prefs.drainStart = 0L
+        prefs.drainLevel = 0
+        prefs.drainMah = -1
+        bump()
+    }
+
+    // ── Settings mutations ──────────────────────────────────────────────────
+
+    fun setMonitor(enabled: Boolean) {
+        prefs.monitor = enabled
+        if (enabled) {
+            MonitorJob.schedule(appContext)
+            MonitorJob.startMonitor(appContext)
+            Notifications.showMonitor(appContext, snapshot, prefs)
+        } else {
+            MonitorJob.cancel(appContext)
+            MonitorJob.stopMonitor(appContext)
+            (appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancel(Notifications.ID_MONITOR)
+        }
+        bump()
+    }
+
+    // ── Sharing / diagnostics ───────────────────────────────────────────────
+
+    fun buildDiagnostics(): String {
+        val s = snapshot
+        val sb = StringBuilder()
+        sb.appendLine("Battery Health — Diagnostics")
+        sb.appendLine("Generated: ${SimpleDateFormat("d MMM yyyy, HH:mm:ss", Locale.US).format(Date())}")
+        sb.appendLine("App: 1.0.0 (1) · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
+        sb.appendLine()
+        sb.appendLine("— Battery now —")
+        sb.appendLine("Level: ${s.level?.let { "$it%" } ?: "Not available"}")
+        sb.appendLine("Status: ${s.statusLabel} · ${s.plugLabel}")
+        sb.appendLine("Charge counter: ${Calc.fmtMah(s.counterMah)}")
+        sb.appendLine("Original capacity: ${Calc.fmtMah(s.capacityMah)}")
+        sb.appendLine("Voltage: ${s.voltageMv?.let { "${Calc.fmtNumber(it / 1000.0, 3)} V" } ?: "Not available"}")
+        sb.appendLine("Temperature: ${Calc.fmtTemp(s.tempC)}")
+        sb.appendLine("Current: ${s.currentMa?.let { Calc.fmtNumber(it) + " mA" } ?: "Not available"}")
+        sb.appendLine("Chip: full=${s.chip.fullMah ?: "n/a"} design=${s.chip.designMah ?: "n/a"} cycles=${s.chip.cycles ?: "n/a"} soh=${s.chip.soh ?: "n/a"}")
+        sb.appendLine("Real health: ${health.healthPct?.let { Calc.fmtNumber(it) + "%" } ?: "not measured"} · ${health.confidence}")
+        sb.appendLine("Sessions saved: ${sessions.size} · readings: ${readings.size} · discharges: ${discharges.size}")
+        sb.appendLine("Monitor: ${prefs.monitor} · Advanced stats: ${advancedStats?.source ?: "none"}")
+        sb.appendLine()
+        sb.appendLine("— Diagnostics log —")
+        sb.append(prefs.diagLog.takeLast(6000))
+        return sb.toString()
+    }
+
+    fun writeDiagnosticsFile(): File {
+        val dir = File(appContext.cacheDir, "share").apply { mkdirs() }
+        val name = "battery-diagnostics-${SimpleDateFormat("MMdd-HHmm", Locale.US).format(Date())}.txt"
+        val f = File(dir, name)
+        f.writeText(buildDiagnostics())
+        return f
+    }
+
+    fun reloadFromPrefs() {
+        readings = Reading.decode(prefs.readings)
+        sessions = ChargeSession.decode(prefs.sessions)
+        activeSession = prefs.activeSession?.let { runCatching { ChargeSession.fromJson(JSONObject(it)) }.getOrNull() }
+        discharges = DischargeRecord.decode(prefs.discharges)
+        activeDischarge = prefs.activeDischarge?.let { runCatching { DischargeRecord.fromJson(JSONObject(it)) }.getOrNull() }
+        lastDischarge = prefs.lastDischarge?.let { runCatching { DischargeRecord.fromJson(JSONObject(it)) }.getOrNull() }
+        capResults = CapResult.decode(prefs.capResults)
+        capRun = prefs.capRun?.let { runCatching { CapRun.fromJson(JSONObject(it)) }.getOrNull() }
+        nights = NightRecord.decode(prefs.nights)
+        lifeResults = LifeResult.decode(prefs.lifeResults)
+        timelineCache = TimelinePoint.decode(prefs.timelinePoints)
+        recompute()
+    }
+
+    fun clearSessionsOnly() {
+        sessions = emptyList()
+        activeSession = null
+        prefs.sessions = "[]"
+        prefs.activeSession = null
+        recompute()
+    }
+
+    fun resetAllData(includeSetup: Boolean = false) {
+        prefs.sessions = "[]"
+        prefs.readings = ""
+        prefs.capResults = "[]"
+        prefs.lifeResults = "[]"
+        prefs.nights = "[]"
+        prefs.discharges = "[]"
+        prefs.lastDischarge = null
+        prefs.lastDischargePoints = "[]"
+        prefs.dischargePoints = "[]"
+        prefs.timelinePoints = "[]"
+        timelineCache = emptyList()
+        prefs.capRun = null
+        prefs.activeSession = null
+        prefs.activeDischarge = null
+        prefs.nightCand = null
+        prefs.lifeStart = 0L
+        prefs.lifeLevel = 0
+        prefs.brightSaved = false
+        prefs.drainStart = 0L; prefs.drainLevel = 0; prefs.drainMah = -1
+        prefs.lastUnplugMs = 0L
+        prefs.settingsPct = 0
+        prefs.designMah = 0
+        prefs.chargeLimit = 0
+        prefs.chargeAlert = true; prefs.chargeAlertLevel = 80
+        prefs.tempAlert = true; prefs.tempAlertC = 42
+        prefs.nightAuto = true; prefs.nightNotify = true
+        prefs.setFlag("charge_fired", false); prefs.setFlag("temp_fired", false)
+        if (includeSetup) { prefs.setupDone = false; prefs.setupStep = 0 }
+        // Drop any day-keyed time-at-100% counters as part of the full reset.
+        val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        for (i in 0 until 7) {
+            val c = Calendar.getInstance().apply { timeInMillis = System.currentTimeMillis() - i * 86_400_000L }
+            val key = "full_ms_${dayFmt.format(c.time)}"
+            prefs.sp.edit().remove(key).apply()
+        }
+        reloadFromPrefs()
+        diag("data reset")
+    }
+
+    companion object {
+        @Volatile private var instance: AppRepo? = null
+        fun get(context: Context): AppRepo {
+            val existing = instance
+            if (existing != null) return existing
+            return synchronized(this) {
+                instance ?: AppRepo(context.applicationContext).also { instance = it }
+            }
+        }
+    }
+}
+
+private fun fmt(v: Int): String = Calc.fmtInt(v)
