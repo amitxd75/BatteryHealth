@@ -428,6 +428,35 @@ fun GroupedActionTile(
 }
 
 @Composable
+private fun ExpressiveSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = scheme.onPrimary,
+            checkedTrackColor = scheme.primary,
+            checkedBorderColor = scheme.primary,
+            checkedIconColor = scheme.primary,
+            uncheckedThumbColor = scheme.outline,
+            uncheckedTrackColor = scheme.surfaceContainerHighest,
+            uncheckedBorderColor = scheme.outline,
+            uncheckedIconColor = scheme.surfaceContainerHighest
+        ),
+        thumbContent = {
+            Icon(
+                imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
+                contentDescription = null,
+                modifier = Modifier.size(SwitchDefaults.IconSize)
+            )
+        }
+    )
+}
+
+@Composable
 fun GroupedToggleTile(
     title: String,
     shape: Shape,
@@ -442,15 +471,20 @@ fun GroupedToggleTile(
     trailingAction: (@Composable () -> Unit)? = null
 ) {
     val haptic = LocalHapticFeedback.current
+    var localChecked by remember(checked) { mutableStateOf(checked) }
+    val flip: (Boolean) -> Unit = { next ->
+        if (next != localChecked) {
+            localChecked = next
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onCheckedChange(next)
+        }
+    }
     Row(
         modifier
             .fillMaxWidth()
             .clip(shape)
             .background(containerColor)
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(!checked)
-            }
+            .clickable { flip(!localChecked) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -476,20 +510,7 @@ fun GroupedToggleTile(
         } else {
             Spacer(Modifier.width(10.dp))
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(it)
-            },
-            thumbContent = {
-                Icon(
-                    imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
-                    contentDescription = null,
-                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                )
-            }
-        )
+        ExpressiveSwitch(checked = localChecked, onCheckedChange = flip)
     }
 }
 
@@ -754,11 +775,16 @@ fun SmallTextButton(text: String, onClick: () -> Unit, enabled: Boolean = true) 
 @Composable
 fun ToggleRow(title: String, subtitle: String? = null, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val haptic = LocalHapticFeedback.current
-    Row(
-        Modifier.fillMaxWidth().clickable {
+    var localChecked by remember(checked) { mutableStateOf(checked) }
+    val flip: (Boolean) -> Unit = { next ->
+        if (next != localChecked) {
+            localChecked = next
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            onCheckedChange(!checked)
-        }.padding(vertical = 8.dp),
+            onCheckedChange(next)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().clickable { flip(!localChecked) }.padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f)) {
@@ -766,20 +792,7 @@ fun ToggleRow(title: String, subtitle: String? = null, checked: Boolean, onCheck
             if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(12.dp))
-        Switch(
-            checked = checked,
-            onCheckedChange = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onCheckedChange(it)
-            },
-            thumbContent = {
-                Icon(
-                    imageVector = if (checked) Icons.Rounded.Check else Icons.Rounded.Close,
-                    contentDescription = null,
-                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                )
-            }
-        )
+        ExpressiveSwitch(checked = localChecked, onCheckedChange = flip)
     }
 }
 
@@ -861,10 +874,14 @@ fun SubScreen(
 ) {
     BackHandler(onBack = onBack)
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
             .nestedScroll(scrollBehavior.nestedScrollConnection)
     ) {
         LargeFlexibleTopAppBar(
@@ -903,6 +920,7 @@ fun SubScreen(
             content = content
         )
     }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -912,9 +930,13 @@ fun ChoiceDialog(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    subtitle: String? = null,
+    dismissOnSelect: Boolean = true,
+    doneLabel: String = "Done"
 ) {
     val haptic = LocalHapticFeedback.current
+    var currentIdx by remember(selectedIndex) { mutableStateOf(selectedIndex) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -923,10 +945,14 @@ fun ChoiceDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
-            Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp))
-            Spacer(Modifier.height(8.dp))
+            Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.padding(horizontal = 4.dp))
+            if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+            Spacer(Modifier.height(12.dp))
             GroupedContainer(options.size) { index, shape ->
-                val selected = index == selectedIndex
+                val selected = index == currentIdx
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -934,8 +960,9 @@ fun ChoiceDialog(
                         .background(if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer)
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentIdx = index
                             onSelect(index)
-                            onDismiss()
+                            if (dismissOnSelect) onDismiss()
                         }
                         .padding(horizontal = 18.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -952,6 +979,10 @@ fun ChoiceDialog(
                     }
                 }
             }
+            if (!dismissOnSelect) {
+                Spacer(Modifier.height(14.dp))
+                PrimaryButton(doneLabel, onClick = onDismiss, modifier = Modifier.fillMaxWidth())
+            }
         }
     }
 }
@@ -964,48 +995,111 @@ fun NumberDialog(
     suffix: String,
     helper: String? = null,
     allowZero: Boolean = false,
+    minValue: Int = if (allowZero) 0 else 1,
+    maxValue: Int = Int.MAX_VALUE,
+    icon: ImageVector? = null,
+    presets: List<Int> = emptyList(),
+    presetFormat: (Int) -> String = { "$it$suffix" },
+    clearLabel: String? = null,
+    onClear: (() -> Unit)? = null,
     onConfirm: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var text by remember { mutableStateOf(initial) }
+    val haptic = LocalHapticFeedback.current
+    var text by remember { mutableStateOf(initial.takeUnless { allowZero && it == "0" }.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(32.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
+        titleContentColor = MaterialTheme.colorScheme.onSurface,
+        textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    RoundIcon(icon, tint = MaterialTheme.colorScheme.onPrimaryContainer, bg = MaterialTheme.colorScheme.primaryContainer)
+                    Spacer(Modifier.width(12.dp))
+                }
+                Text(title, style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onSurface)
+            }
+        },
         text = {
-            Column {
+            Column(Modifier.fillMaxWidth()) {
+                if (helper != null) {
+                    Text(helper, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(12.dp))
+                }
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it.filter { ch -> ch.isDigit() }; error = null },
+                    onValueChange = { text = it.filter { ch -> ch.isDigit() }.take(6); error = null },
                     label = { Text(label) },
-                    suffix = { Text(suffix) },
+                    suffix = { Text(suffix, style = MaterialTheme.typography.labelLarge.tabular()) },
                     singleLine = true,
-                    shape = RoundedCornerShape(18.dp),
+                    isError = error != null,
+                    shape = RoundedCornerShape(20.dp),
+                    textStyle = MaterialTheme.typography.titleLarge.tabular(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
-                if (helper != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(helper, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (presets.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        presets.forEach { p ->
+                            val selected = text.toIntOrNull() == p
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        text = p.toString()
+                                        error = null
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    presetFormat(p),
+                                    style = MaterialTheme.typography.labelMedium.tabular(),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
                 AnimatedVisibility(visible = error != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                    Text(error.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp))
+                    Text(error.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp))
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    val v = text.toIntOrNull()
-                    if (v == null || (!allowZero && v <= 0)) error = "Enter a valid number."
-                    else { onConfirm(v); onDismiss() }
-                },
-                shape = PillShape
-            ) { Text("Save") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (onClear != null && clearLabel != null) {
+                    TextButton(onClick = { onClear(); onDismiss() }, shape = PillShape) {
+                        Text(clearLabel, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Button(
+                    onClick = {
+                        val v = text.toIntOrNull()
+                        when {
+                            v == null && allowZero && onClear == null -> { onConfirm(0); onDismiss() }
+                            v == null || v < minValue || v > maxValue -> error = if (maxValue < Int.MAX_VALUE) "Enter $minValue–$maxValue $suffix." else "Enter a valid number."
+                            else -> { onConfirm(v); onDismiss() }
+                        }
+                    },
+                    shape = PillShape,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                ) { Text("Save") }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        dismissButton = { TextButton(onClick = onDismiss, shape = PillShape) { Text("Cancel") } }
     )
 }
 
@@ -1101,11 +1195,13 @@ fun ExpressiveSliderRow(
     val min = range.first
     val max = range.last.coerceAtLeast(min + 1)
     val targetFrac = ((shownValue - min).toFloat() / (max - min)).coerceIn(0f, 1f)
-    val animFrac by animateFloatAsState(
+    val smoothFrac by animateFloatAsState(
         targetValue = targetFrac,
-        animationSpec = if (dragging) ExpressiveMotion.effectsDefault() else ExpressiveMotion.screenTween(320),
+        animationSpec = ExpressiveMotion.screenTween(240),
         label = "slider-pos"
     )
+    // Instant finger tracking while dragging — zero spring lag!
+    val animFrac = if (dragging) targetFrac else smoothFrac
     val gripWidthDp by animateDpAsState(
         targetValue = if (dragging) 2.dp else 4.dp,
         animationSpec = ExpressiveMotion.effectsTween(180),
@@ -1340,21 +1436,26 @@ fun ExpandableAlertTile(
 ) {
     val headShape = groupedItemShape(index, count, openBottom = checked)
     val tailShape = groupedItemShape(index, count, openTop = true)
+    var localChecked by remember(checked) { mutableStateOf(checked) }
+    val flip: (Boolean) -> Unit = { next ->
+        localChecked = next
+        onCheckedChange(next)
+    }
     Column(Modifier.fillMaxWidth()) {
         GroupedToggleTile(
             title = title,
             subtitle = subtitle,
             shape = headShape,
-            checked = checked,
-            onCheckedChange = onCheckedChange,
+            checked = localChecked,
+            onCheckedChange = flip,
             icon = icon,
             iconBg = iconBg,
             iconTint = iconTint
         )
         AnimatedVisibility(
-            visible = checked,
-            enter = expandVertically(ExpressiveMotion.screenTween(350)) + fadeIn(ExpressiveMotion.effectsTween(220)),
-            exit = shrinkVertically(ExpressiveMotion.screenTween(260)) + fadeOut(ExpressiveMotion.effectsTween(140))
+            visible = localChecked,
+            enter = expandVertically(ExpressiveMotion.screenTween(280)) + fadeIn(ExpressiveMotion.effectsTween(180)),
+            exit = shrinkVertically(ExpressiveMotion.screenTween(220)) + fadeOut(ExpressiveMotion.effectsTween(120))
         ) {
             Box(
                 Modifier

@@ -18,8 +18,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -120,8 +122,17 @@ enum class MainTab(
 fun AppRoot() {
     val context = LocalContext.current
     val repo = remember { AppRepo.get(context) }
-    // Observe repo changes (tick + explicit bumps).
-    repo.uiVersion
+    // Observe only lightweight themeVersion at the root so toggles/sliders never recompose the entire app shell.
+    val themeVer = repo.themeVersion
+    val themeMode = remember(themeVer) { repo.prefs.themeMode }
+    val dynamicColor = remember(themeVer) { repo.prefs.dynamicColor }
+    val amoledDark = remember(themeVer) { repo.prefs.amoledDark }
+    val accentPreset = remember(themeVer) { repo.prefs.accentPreset }
+    val setupDone = remember(repo.prefsVersion, repo.uiVersion) { repo.prefs.setupDone }
+    val healthScroll = rememberScrollState()
+    val usageScroll = rememberScrollState()
+    val infoScroll = rememberScrollState()
+    val settingsScroll = rememberScrollState()
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, repo) {
         val observer = LifecycleEventObserver { _, event ->
@@ -139,7 +150,12 @@ fun AppRoot() {
         }
     }
 
-    BatteryTheme(repo.prefs.theme) {
+    BatteryTheme(
+        themeMode = themeMode,
+        dynamicColor = dynamicColor,
+        amoledDark = amoledDark,
+        accentPreset = accentPreset
+    ) {
         var route by rememberSaveable { mutableStateOf<String?>(null) }
         var tabIndex by rememberSaveable { mutableIntStateOf(0) }
         var usageSegment by rememberSaveable { mutableIntStateOf(0) }
@@ -156,9 +172,14 @@ fun AppRoot() {
 
         SharedTransitionLayout {
             CompositionLocalProvider(LocalSharedTransitionScope provides this) {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                    contentColor = MaterialTheme.colorScheme.onBackground
+                ) {
+                Box(Modifier.fillMaxSize()) {
                     val destKey = when {
-                        !repo.prefs.setupDone -> "__setup__"
+                        !setupDone -> "__setup__"
                         route != null -> "sub:$route"
                         else -> "__shell__"
                     }
@@ -193,7 +214,7 @@ fun AppRoot() {
                                     repo.prefs.setupStep = 0
                                     route = null
                                     tabIndex = MainTab.Health.ordinal
-                                    repo.bump()
+                                    repo.notifyPrefs()
                                 })
                                 key.startsWith("sub:") -> RouteHost(
                                     route = key.removePrefix("sub:"),
@@ -207,7 +228,8 @@ fun AppRoot() {
                                     tabIndex = tabIndex,
                                     onTab = { tabIndex = it },
                                     usageSegment = usageSegment,
-                                    onUsageSegment = { usageSegment = it }
+                                    onUsageSegment = { usageSegment = it },
+                                    scrollStates = listOf(healthScroll, usageScroll, infoScroll, settingsScroll)
                                 )
                             }
                         }
@@ -245,6 +267,7 @@ fun AppRoot() {
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -257,11 +280,12 @@ private fun MainShell(
     tabIndex: Int,
     onTab: (Int) -> Unit,
     usageSegment: Int,
-    onUsageSegment: (Int) -> Unit
+    onUsageSegment: (Int) -> Unit,
+    scrollStates: List<ScrollState>
 ) {
     val selectedIndex = tabIndex.coerceIn(0, MainTab.entries.size - 1)
     val isCharging = repo.snapshot.charging && !repo.snapshot.full
-    val showLabels = repo.prefs.showNavLabels
+    val showLabels = remember(repo.prefsVersion) { repo.prefs.showNavLabels }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val wide = maxWidth >= 600.dp
@@ -303,12 +327,12 @@ private fun MainShell(
                     }
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
-                    TabContent(repo, selectedIndex, usageSegment, onUsageSegment, open)
+                    TabContent(repo, selectedIndex, usageSegment, onUsageSegment, scrollStates, open)
                 }
             }
         } else {
             Box(Modifier.fillMaxSize()) {
-                TabContent(repo, selectedIndex, usageSegment, onUsageSegment, open)
+                TabContent(repo, selectedIndex, usageSegment, onUsageSegment, scrollStates, open)
                 // Soft status-bar scrim so scrolled content fades cleanly under system clock/icons
                 Box(
                     Modifier
@@ -346,6 +370,7 @@ private fun TabContent(
     selectedIndex: Int,
     usageSegment: Int,
     onUsageSegment: (Int) -> Unit,
+    scrollStates: List<ScrollState>,
     open: (String) -> Unit
 ) {
     AnimatedContent(
@@ -358,10 +383,10 @@ private fun TabContent(
         label = "tab-switch"
     ) { index ->
         when (MainTab.entries[index]) {
-            MainTab.Health -> HealthScreen(repo, open)
-            MainTab.Usage -> UsageScreen(repo, usageSegment, onUsageSegment, open)
-            MainTab.Info -> InfoScreen(repo, open)
-            MainTab.Settings -> SettingsScreen(repo, open)
+            MainTab.Health -> HealthScreen(repo, open, scrollStates[0])
+            MainTab.Usage -> UsageScreen(repo, usageSegment, onUsageSegment, open, scrollStates[1])
+            MainTab.Info -> InfoScreen(repo, open, scrollStates[2])
+            MainTab.Settings -> SettingsScreen(repo, open, scrollStates[3])
         }
     }
 }
@@ -512,6 +537,8 @@ private fun RouteHost(route: String, repo: AppRepo, close: () -> Unit, open: (St
         route == "life_test" -> LifeTestScreen(repo, close)
         route == "advanced" -> AdvancedScreen(repo, close, open)
         route == "settings_monitor" -> MonitorSettingsScreen(repo, close, open)
+        route == "settings_calibration" -> CalibrationSettingsScreen(repo, close)
+        route == "settings_monitoring" -> MonitoringHubScreen(repo, close, open)
         route == "settings_widgets" -> WidgetsHelpScreen(close)
         route == "settings_feedback" -> FeedbackScreen(repo, close)
         route == "settings_diagnostics" -> DiagnosticsScreen(repo, close, open)
