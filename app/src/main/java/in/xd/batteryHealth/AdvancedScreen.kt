@@ -57,9 +57,11 @@ fun AdvancedScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
     var checking by remember { mutableStateOf(false) }
     var fileBusy by remember { mutableStateOf(false) }
     var nonce by remember { mutableIntStateOf(0) }
+    var requestVersion by remember { mutableIntStateOf(0) }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
+        requestVersion++
         scope.launch {
             fileBusy = true
             val result = withContext(Dispatchers.IO) {
@@ -73,9 +75,11 @@ fun AdvancedScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
 
     LaunchedEffect(nonce) {
         if (checking) return@LaunchedEffect
+        val version = ++requestVersion
         checking = true
         val res = withContext(Dispatchers.IO) { AdbAccess.fetchCheckin() }
         checking = false
+        if (version != requestVersion) return@LaunchedEffect
         res.onSuccess {
             dumpOk = true
             val msg = repo.parseAdvanced(it, "Live via ADB")

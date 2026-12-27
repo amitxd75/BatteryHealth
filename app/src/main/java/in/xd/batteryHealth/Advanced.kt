@@ -134,7 +134,12 @@ object AdbAccess {
         val trimmed = text.trim()
         val lower = trimmed.lowercase()
         if (!finished) error("batterystats timed out")
-        if (lower.contains("permission denial") || lower.contains("requires android.permission") || lower.contains("not allowed")) {
+        if (lower.contains("permission denial") ||
+            lower.contains("security exception") ||
+            lower.contains("requires android.permission") ||
+            (lower.contains("requires ") && lower.contains("permission")) ||
+            lower.contains("not allowed")
+        ) {
             error(DENIAL_HINTS.firstOrNull { lower.contains(it.first) }?.second ?: DEFAULT_DENIAL)
         }
         if (trimmed.isBlank()) error("batterystats returned no data")
