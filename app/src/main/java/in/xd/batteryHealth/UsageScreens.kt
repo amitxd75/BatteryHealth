@@ -112,14 +112,18 @@ fun UsageScreen(
     val now = System.currentTimeMillis()
     val fullNow = s.full
     val chargingNow = s.charging && !fullNow
-    val timeline = remember(repo.uiVersion) { repo.unifiedTimeline() }
     var metricIndex by rememberSaveable { mutableIntStateOf(0) }
+    var rangeIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = 24h, 1 = Since unplug
 
     val active = repo.activeDischarge?.takeIf { it.end == 0L }
     val rec = when {
         s.plugged -> repo.lastDischarge
         active != null -> active
         else -> repo.lastDischarge
+    }
+    val timeline = remember(repo.uiVersion, rangeIndex, rec?.start) {
+        if (rangeIndex == 1 && rec != null) repo.unifiedTimeline(windowMs = 0L, minTs = rec.start)
+        else repo.unifiedTimeline(windowMs = 24L * 3_600_000L)
     }
     val totalMs = rec?.liveTotalMs(now) ?: 0L
     val screenOn = rec?.let { repo.accurateScreenOnMs(it, now) } ?: 0L
@@ -186,6 +190,8 @@ fun UsageScreen(
                         timeline = timeline,
                         metricIndex = metricIndex,
                         onMetric = { metricIndex = it },
+                        rangeIndex = rangeIndex,
+                        onRange = { rangeIndex = it },
                         rec = rec,
                         totalMs = totalMs,
                         screenOn = screenOn,
@@ -223,6 +229,8 @@ private fun LiveMergedSection(
     timeline: List<TimelinePoint>,
     metricIndex: Int,
     onMetric: (Int) -> Unit,
+    rangeIndex: Int,
+    onRange: (Int) -> Unit,
     rec: DischargeRecord?,
     totalMs: Long,
     screenOn: Long,
@@ -258,6 +266,26 @@ private fun LiveMergedSection(
             metric = TimelineMetric.entries[metricIndex.coerceIn(0, TimelineMetric.entries.lastIndex)],
             height = 192.dp
         )
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("24h", "Since unplug").forEachIndexed { idx, lbl ->
+                val active = rangeIndex == idx
+                Box(
+                    Modifier
+                        .clip(PillShape)
+                        .background(if (active) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f))
+                        .clickable { onRange(idx) }
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        lbl,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
     }
 
     Spacer(Modifier.height(12.dp))
@@ -305,12 +333,12 @@ private fun LiveMergedSection(
                 onClick = { onSwitchSegment(1) }
             )
         } else {
-            val timeLeft = if (drainRate != null && drainRate > 0 && s.level != null) (s.level / drainRate * 3_600_000L).toLong() else null
+            val liveEst = repo.liveTimeLeft(rec, System.currentTimeMillis())
             MetricCard(
                 label = "Time left",
                 iconVec = Icons.Rounded.Schedule,
-                value = timeLeft?.let { Calc.fmtDurationCompact(it) } ?: "—",
-                sub = if (drainRate != null) "${Calc.fmtNumber(drainRate)}%/h drain" else "Gathering rate",
+                value = liveEst?.let { Calc.fmtDurationCompact(it.ms) } ?: "—",
+                sub = liveEst?.let { "${it.sourceLabel} · ${Calc.fmtNumber(it.ratePctPerHr)}%/h" } ?: "Gathering rate",
                 accentColor = sem.discharging,
                 modifier = Modifier.weight(1f),
                 onClick = { onSwitchSegment(2) }
@@ -877,8 +905,10 @@ private fun DrainFocusSection(
     val s = repo.snapshot
     val prefs = repo.prefs
     val sem = batteryColors
-    val avgCurrent = remember(repo.uiVersion) { BatteryReader.readAverageCurrent(context, prefs) }
-    val split = rec?.let { repo.drainSplit(it, System.currentTimeMillis(), s.level) }
+    val now = System.currentTimeMillis()
+    val avgCurrent = remember(repo.uiVersion) { repo.avgCurrentMa(now) }
+    val split = rec?.let { repo.drainSplit(it, now, s.level) }
+    val powerDrawW = s.powerW?.takeIf { !s.plugged && it > 0.05 }
 
     LiveDischargingHero(rec = rec, level = s.level, monitorOn = prefs.monitor, totalMs = totalMs, screenOn = screenOn, offAwake = offAwake, deep = deep, drop = drop, drainRate = drainRate)
 
@@ -898,7 +928,7 @@ private fun DrainFocusSection(
             iconVec = Icons.Rounded.Bolt,
             value = avgCurrent?.let { Calc.fmtNumber(abs(it), 0) } ?: "—",
             unit = if (avgCurrent != null) "mA" else null,
-            sub = "1-minute average",
+            sub = powerDrawW?.let { "${Calc.fmtNumber(it)} W live draw" } ?: "1-minute average",
             accentColor = sem.caution,
             modifier = Modifier.weight(1f)
         )
@@ -911,7 +941,9 @@ private fun DrainFocusSection(
                 iconVec = Icons.Rounded.Timer,
                 value = split.screenOnPctPerHr?.let { Calc.fmtNumber(it) } ?: "—",
                 unit = if (split.screenOnPctPerHr != null) "%/h" else null,
-                sub = if (split.screenOnMs >= 300_000L) "${Calc.fmtNumber(split.screenOnDropPct, 0)}% over ${Calc.fmtDurationCompact(split.screenOnMs)}" else "Needs 5m+ screen on",
+                sub = if (split.screenOnBasisMs >= 300_000L && split.screenOnPctPerHr != null) {
+                    "${Calc.fmtNumber(split.screenOnDropPct, 0)}% over ${Calc.fmtDurationCompact(split.screenOnBasisMs)}"
+                } else "Needs more samples",
                 accentColor = sem.screenOn,
                 modifier = Modifier.weight(1f)
             )
@@ -920,7 +952,9 @@ private fun DrainFocusSection(
                 iconVec = Icons.Rounded.Bedtime,
                 value = split.screenOffPctPerHr?.let { Calc.fmtNumber(it) } ?: "—",
                 unit = if (split.screenOffPctPerHr != null) "%/h" else null,
-                sub = if (split.screenOffMs >= 600_000L) "${Calc.fmtNumber(split.screenOffDropPct, 0)}% over ${Calc.fmtDurationCompact(split.screenOffMs)}" else "Needs 10m+ screen off",
+                sub = if (split.screenOffBasisMs >= 600_000L && split.screenOffPctPerHr != null) {
+                    "${Calc.fmtNumber(split.screenOffDropPct, 0)}% over ${Calc.fmtDurationCompact(split.screenOffBasisMs)}"
+                } else "Needs more samples",
                 accentColor = sem.deepSleep,
                 modifier = Modifier.weight(1f)
             )

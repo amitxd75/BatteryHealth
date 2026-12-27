@@ -196,9 +196,10 @@ fun BatteryHealthMeter(
 }
 
 /**
- * Architectural vertical Battery Health Cell used on the Health Hero:
- *  - Calm static chamber showing real health % fill with an 80% benchmark tick.
- *  - Shows a softly pulsing bolt glyph ONLY while actively charging.
+ * Style 4 Liquid Meniscus Battery Cell:
+ *  - Calm static chamber showing Health % with an 80% dashed benchmark line when on battery (zero animation cost).
+ *  - Fluid live charging state showing live charge level % with dual counter-scrolling sine waves,
+ *    subtle gradient sheen, and rising translucent bubbles that wobble and fade at the meniscus.
  */
 @Composable
 fun BatteryHealthCell(
@@ -206,29 +207,59 @@ fun BatteryHealthCell(
     liveLevelPct: Int?,
     charging: Boolean,
     modifier: Modifier = Modifier,
-    accentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
+    accentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
+    waveHighlightColor: Color = accentColor
 ) {
-    val targetFrac = ((healthPct ?: (liveLevelPct?.toFloat() ?: 0f)) / 100f).coerceIn(0f, 1f)
+    val targetFrac = (if (charging && liveLevelPct != null) liveLevelPct / 100f else (healthPct ?: (liveLevelPct?.toFloat() ?: 0f)) / 100f).coerceIn(0f, 1f)
     val animFrac by animateFloatAsState(
         targetValue = targetFrac,
         animationSpec = ExpressiveMotion.screenTween(640),
         label = "bh-cell-frac"
     )
-    val pulseAlpha = if (charging) {
-        val inf = rememberInfiniteTransition(label = "bh-cell-pulse")
-        inf.animateFloat(
-            initialValue = 0.62f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(tween(1150, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-            label = "alpha"
-        ).value
-    } else 1f
+    val inf = if (charging) rememberInfiniteTransition(label = "bh-liquid") else null
+    val wavePhase = inf?.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing)),
+        label = "wave-phase"
+    )?.value ?: 0f
+    val bubbleTime = inf?.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(4200, easing = LinearEasing)),
+        label = "bubble-time"
+    )?.value ?: 0f
+    val pulseAlpha = inf?.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "bolt-pulse"
+    )?.value ?: 1f
+
     val dash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
+    val frontWave = remember { Path() }
+    val backWave = remember { Path() }
+    val chamber = remember { Path() }
+    // Deterministic bubble specs: (xFrac, radiusDp, speedMult, phaseOffset, wobbleDp)
+    val bubbles = remember {
+        listOf(
+            floatArrayOf(0.18f, 2.6f, 1.0f, 0.05f, 3.0f),
+            floatArrayOf(0.36f, 3.8f, 1.0f, 0.28f, 4.2f),
+            floatArrayOf(0.58f, 2.2f, 2.0f, 0.12f, 2.6f),
+            floatArrayOf(0.76f, 4.2f, 1.0f, 0.56f, 3.8f),
+            floatArrayOf(0.28f, 2.0f, 2.0f, 0.44f, 2.4f),
+            floatArrayOf(0.64f, 3.1f, 1.0f, 0.79f, 3.2f),
+            floatArrayOf(0.46f, 2.5f, 2.0f, 0.67f, 2.8f),
+            floatArrayOf(0.84f, 2.3f, 2.0f, 0.35f, 2.1f),
+            floatArrayOf(0.22f, 3.4f, 1.0f, 0.88f, 3.4f)
+        )
+    }
 
     Box(
         modifier
-            .width(82.dp)
-            .height(124.dp),
+            .width(84.dp)
+            .height(128.dp),
         contentAlignment = Alignment.Center
     ) {
         Canvas(Modifier.fillMaxSize()) {
@@ -239,102 +270,162 @@ fun BatteryHealthCell(
             val capGap = 3.dp.toPx()
             val bodyTop = capH + capGap
             val bodyH = h - bodyTop
-            val bodyR = 20.dp.toPx()
-            val inset = 6.dp.toPx()
+            val bodyR = 22.dp.toPx()
+            val inset = 5.5.dp.toPx()
 
             // Top terminal cap
             drawRoundRect(
-                color = accentColor.copy(alpha = 0.30f),
+                color = accentColor.copy(alpha = 0.34f),
                 topLeft = Offset((w - capW) / 2f, 0f),
                 size = Size(capW, capH),
                 cornerRadius = CornerRadius(capH / 2f, capH / 2f)
             )
 
-            // Outer recessed shell
+            // Outer translucent shell + crisp rim
             drawRoundRect(
-                color = accentColor.copy(alpha = 0.11f),
+                color = accentColor.copy(alpha = 0.10f),
                 topLeft = Offset(0f, bodyTop),
                 size = Size(w, bodyH),
                 cornerRadius = CornerRadius(bodyR, bodyR)
             )
             drawRoundRect(
-                color = accentColor.copy(alpha = 0.28f),
+                color = accentColor.copy(alpha = 0.32f),
                 topLeft = Offset(1.dp.toPx(), bodyTop + 1.dp.toPx()),
                 size = Size(w - 2.dp.toPx(), bodyH - 2.dp.toPx()),
                 cornerRadius = CornerRadius(bodyR - 1.dp.toPx(), bodyR - 1.dp.toPx()),
                 style = Stroke(width = 2.dp.toPx())
             )
 
-            // Inner chamber clipped rounded fill
             val innerLeft = inset
             val innerTop = bodyTop + inset
             val innerW = w - inset * 2f
             val innerH = bodyH - inset * 2f
-            val innerR = 14.dp.toPx()
-            val chamber = Path().apply {
-                addRoundRect(
-                    RoundRect(
-                        left = innerLeft,
-                        top = innerTop,
-                        right = innerLeft + innerW,
-                        bottom = innerTop + innerH,
-                        cornerRadius = CornerRadius(innerR, innerR)
-                    )
+            val innerR = 16.dp.toPx()
+            chamber.rewind()
+            chamber.addRoundRect(
+                RoundRect(
+                    left = innerLeft,
+                    top = innerTop,
+                    right = innerLeft + innerW,
+                    bottom = innerTop + innerH,
+                    cornerRadius = CornerRadius(innerR, innerR)
                 )
-            }
+            )
+
+            val surfaceY = innerTop + innerH * (1f - animFrac)
             clipPath(chamber) {
-                val fillH = innerH * animFrac
-                val fillTop = innerTop + innerH - fillH
-                if (fillH > 2f) {
-                    drawRoundRect(
-                        color = accentColor.copy(alpha = if (healthPct != null) 0.92f else 0.42f),
-                        topLeft = Offset(innerLeft, fillTop),
-                        size = Size(innerW, fillH + 4.dp.toPx()),
-                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                if (charging) {
+                    // Taper amplitude smoothly near empty/full so wave always stays organic
+                    val edgeFade = (minOf(animFrac, 1f - animFrac) * 6f).coerceIn(0.18f, 1f)
+                    val ampBack = 5.2.dp.toPx() * edgeFade
+                    val ampFront = 4.4.dp.toPx() * edgeFade
+                    val steps = 28
+
+                    // Back wave (slower, counter-drifting translucent depth layer)
+                    backWave.rewind()
+                    backWave.moveTo(innerLeft, innerTop + innerH + 2f)
+                    for (i in 0..steps) {
+                        val u = i.toFloat() / steps
+                        val px = innerLeft + u * innerW
+                        val py = surfaceY + sin(u * 2.0 * PI * 1.15 - wavePhase + 1.4).toFloat() * ampBack - 1.5.dp.toPx()
+                        backWave.lineTo(px, py)
+                    }
+                    backWave.lineTo(innerLeft + innerW, innerTop + innerH + 2f)
+                    backWave.close()
+                    drawPath(backWave, color = waveHighlightColor.copy(alpha = 0.34f))
+
+                    // Front wave (crisp main liquid body with soft vertical gradient sheen)
+                    frontWave.rewind()
+                    frontWave.moveTo(innerLeft, innerTop + innerH + 2f)
+                    for (i in 0..steps) {
+                        val u = i.toFloat() / steps
+                        val px = innerLeft + u * innerW
+                        val py = surfaceY + sin(u * 2.0 * PI * 1.35 + wavePhase).toFloat() * ampFront
+                        frontWave.lineTo(px, py)
+                    }
+                    frontWave.lineTo(innerLeft + innerW, innerTop + innerH + 2f)
+                    frontWave.close()
+                    drawPath(
+                        frontWave,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(waveHighlightColor.copy(alpha = 0.96f), accentColor.copy(alpha = 0.88f)),
+                            startY = surfaceY - ampFront,
+                            endY = innerTop + innerH
+                        )
                     )
+
+                    // Rising translucent bubbles inside the liquid column
+                    val liquidHeight = (innerTop + innerH - surfaceY).coerceAtLeast(1f)
+                    bubbles.forEach { b ->
+                        val prog = (bubbleTime * b[2] + b[3]) % 1f
+                        val by = innerTop + innerH - prog * (liquidHeight + 6.dp.toPx())
+                        if (by > surfaceY - 1.dp.toPx() && by < innerTop + innerH + 2.dp.toPx()) {
+                            val sway = sin(prog * 2.0 * PI * 1.6 + b[3] * 10.0).toFloat() * b[4].dp.toPx()
+                            val bx = (innerLeft + innerW * b[0] + sway).coerceIn(innerLeft + 4.dp.toPx(), innerLeft + innerW - 4.dp.toPx())
+                            val br = b[1].dp.toPx() * (0.72f + 0.38f * prog)
+                            // Fade smoothly near bottom birth and meniscus pop
+                            val fadeIn = (prog * 5f).coerceIn(0f, 1f)
+                            val distFromTop = (by - surfaceY).coerceAtLeast(0f)
+                            val fadeOut = (distFromTop / 10.dp.toPx()).coerceIn(0f, 1f)
+                            val alpha = (fadeIn * fadeOut).coerceIn(0f, 1f)
+                            drawCircle(
+                                color = containerColor.copy(alpha = 0.32f * alpha),
+                                radius = br,
+                                center = Offset(bx, by)
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.42f * alpha),
+                                radius = (br * 0.32f).coerceAtLeast(0.8.dp.toPx()),
+                                center = Offset(bx - br * 0.28f, by - br * 0.28f)
+                            )
+                        }
+                    }
+                } else {
+                    val fillH = innerH * animFrac
+                    if (fillH > 2f) {
+                        drawRoundRect(
+                            color = accentColor.copy(alpha = if (healthPct != null) 0.92f else 0.44f),
+                            topLeft = Offset(innerLeft, surfaceY),
+                            size = Size(innerW, fillH + 4.dp.toPx()),
+                            cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                        )
+                    }
                 }
             }
 
-            // 80% benchmark dashed line across chamber
+            // 80% benchmark dashed line across chamber (clear on both filled & empty areas)
             val y80 = innerTop + innerH * 0.20f
-            val fillTop = innerTop + innerH * (1f - animFrac)
-            val lineColor = if (animFrac >= 0.80f && healthPct != null) {
-                Color.Black.copy(alpha = 0.30f)
+            val lineColor = if (!charging && animFrac >= 0.80f && healthPct != null) {
+                containerColor.copy(alpha = 0.50f)
+            } else if (charging && animFrac >= 0.80f) {
+                containerColor.copy(alpha = 0.55f)
             } else {
-                accentColor.copy(alpha = 0.45f)
+                accentColor.copy(alpha = 0.46f)
             }
             drawLine(
                 color = lineColor,
-                start = Offset(innerLeft + 4.dp.toPx(), y80),
-                end = Offset(innerLeft + innerW - 4.dp.toPx(), y80),
-                strokeWidth = 1.6.dp.toPx(),
+                start = Offset(innerLeft + 5.dp.toPx(), y80),
+                end = Offset(innerLeft + innerW - 5.dp.toPx(), y80),
+                strokeWidth = 1.5.dp.toPx(),
                 cap = StrokeCap.Round,
                 pathEffect = dash
             )
-            // Tiny notch ticks on left/right edges at 80%
-            if (fillTop > y80 + 2.dp.toPx() || fillTop < y80 - 2.dp.toPx()) {
-                drawCircle(
-                    color = accentColor.copy(alpha = 0.7f),
-                    radius = 2.dp.toPx(),
-                    center = Offset(innerLeft - 1.dp.toPx(), y80)
-                )
-            }
         }
 
         if (charging) {
             Box(
                 Modifier
                     .padding(top = 10.dp)
-                    .size(30.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f * pulseAlpha)),
+                    .background(containerColor.copy(alpha = 0.88f * pulseAlpha)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     Icons.Rounded.Bolt,
                     contentDescription = "Charging",
                     tint = accentColor,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }
@@ -1152,190 +1243,240 @@ fun UnifiedTimelineChart(
         }
         val yRange = (maxY - minY).coerceAtLeast(1f)
 
-        val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f) }
-        val gridColor = scheme.outlineVariant.copy(alpha = 0.45f)
-        val screenBandColor = sem.caution.copy(alpha = 0.42f)
+        val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 8f), 0f) }
+        val gapEffect = remember { PathEffect.dashPathEffect(floatArrayOf(3f, 8f), 0f) }
+        val gridColor = scheme.outlineVariant.copy(alpha = 0.34f)
+        val screenBandColor = sem.caution.copy(alpha = 0.72f)
+        val screenTrackColor = scheme.onSurface.copy(alpha = 0.06f)
 
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(height)
-                .pointerInput(validPoints, minT, maxT) {
-                    detectTapGestures { offset ->
-                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val targetT = minT + frac * (maxT - minT)
-                        val idx = validPoints.indices.minByOrNull { abs(validPoints[it].ts.toFloat() - targetT) } ?: 0
-                        scrubIdx = if (scrubIdx == idx) null else idx
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
-                }
-                .pointerInput(validPoints, minT, maxT) {
-                    var lastIdx = -1
-                    detectHorizontalDragGestures(
-                        onDragEnd = { scrubIdx = null; lastIdx = -1 },
-                        onDragCancel = { scrubIdx = null; lastIdx = -1 }
-                    ) { change, _ ->
-                        change.consume()
-                        val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val targetT = minT + frac * (maxT - minT)
-                        val idx = validPoints.indices.minByOrNull { abs(validPoints[it].ts.toFloat() - targetT) } ?: 0
-                        if (idx != lastIdx) {
-                            lastIdx = idx
-                            scrubIdx = idx
+        val maxAxisLabel = when (metric) {
+            TimelineMetric.Level -> "100%"
+            TimelineMetric.Power -> "${Calc.fmtNumber(maxY.toDouble(), 0)}W"
+            TimelineMetric.Temp -> "${Calc.fmtNumber(maxY.toDouble(), 0)}°"
+        }
+        val midAxisLabel = when (metric) {
+            TimelineMetric.Level -> "50%"
+            TimelineMetric.Power -> "${Calc.fmtNumber(((minY + maxY) / 2f).toDouble(), 0)}W"
+            TimelineMetric.Temp -> "${Calc.fmtNumber(((minY + maxY) / 2f).toDouble(), 0)}°"
+        }
+        val minAxisLabel = when (metric) {
+            TimelineMetric.Level -> "0%"
+            TimelineMetric.Power -> "0W"
+            TimelineMetric.Temp -> "${Calc.fmtNumber(minY.toDouble(), 0)}°"
+        }
+
+        Row(Modifier.fillMaxWidth().height(height)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxSize()
+                    .pointerInput(validPoints, minT, maxT) {
+                        detectTapGestures { offset ->
+                            val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val targetT = minT + frac * (maxT - minT)
+                            val idx = validPoints.indices.minByOrNull { abs(validPoints[it].ts.toFloat() - targetT) } ?: 0
+                            scrubIdx = if (scrubIdx == idx) null else idx
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         }
                     }
-                }
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                val topPad = 20.dp.toPx()
-                val bottomPad = 22.dp.toPx()
-                val plotH = size.height - topPad - bottomPad
-                val baselineY = topPad + plotH
-                val w = size.width
-
-                // Reference horizontal dashed grid lines (3 lines: top, mid, low)
-                listOf(0f, 0.5f, 1f).forEach { frac ->
-                    val y = topPad + plotH * frac
-                    drawLine(
-                        color = gridColor,
-                        start = Offset(0f, y),
-                        end = Offset(w, y),
-                        strokeWidth = 1.dp.toPx(),
-                        pathEffect = dashEffect
-                    )
-                }
-
-                // Compute screen coordinates
-                val coords = validPoints.mapIndexed { i, p ->
-                    val tx = if (maxT > minT) (p.ts.toFloat() - minT) / (maxT - minT) else i.toFloat() / (validPoints.size - 1)
-                    val x = tx.coerceIn(0f, 1f) * w
-                    val v = values[i]
-                    val y = topPad + (1f - ((v - minY) / yRange).coerceIn(0f, 1f)) * plotH
-                    Offset(x, y)
-                }
-
-                val revealX = w * reveal.value
-
-                clipRect(left = 0f, top = 0f, right = revealX, bottom = size.height) {
-                    // Screen-on activity strip along the bottom baseline (Level mode)
-                    if (metric == TimelineMetric.Level) {
-                        val stripY = size.height - 6.dp.toPx()
-                        val stripH = 5.dp.toPx()
-                        for (i in 0 until validPoints.lastIndex) {
-                            val p = validPoints[i]
-                            if (p.screenOn && !p.charging) {
-                                val segW = (coords[i + 1].x - coords[i].x).coerceAtLeast(3.dp.toPx())
-                                drawRoundRect(
-                                    color = screenBandColor,
-                                    topLeft = Offset(coords[i].x, stripY - stripH / 2f),
-                                    size = Size(segW, stripH),
-                                    cornerRadius = CornerRadius(stripH / 2f, stripH / 2f)
-                                )
+                    .pointerInput(validPoints, minT, maxT) {
+                        var lastIdx = -1
+                        detectHorizontalDragGestures(
+                            onDragEnd = { scrubIdx = null; lastIdx = -1 },
+                            onDragCancel = { scrubIdx = null; lastIdx = -1 }
+                        ) { change, _ ->
+                            change.consume()
+                            val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val targetT = minT + frac * (maxT - minT)
+                            val idx = validPoints.indices.minByOrNull { abs(validPoints[it].ts.toFloat() - targetT) } ?: 0
+                            if (idx != lastIdx) {
+                                lastIdx = idx
+                                scrubIdx = idx
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         }
                     }
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val topPad = 10.dp.toPx()
+                    val stripAreaH = if (metric == TimelineMetric.Level) 18.dp.toPx() else 8.dp.toPx()
+                    val plotH = size.height - topPad - stripAreaH
+                    val baselineY = topPad + plotH
+                    val w = size.width
 
-                    // Segment-by-segment smooth colored curve + gradient fill (charging vs discharging!)
-                    var i = 0
-                    while (i < validPoints.lastIndex) {
-                        val isCharge = validPoints[i + 1].charging
-                        val segColor = when (metric) {
-                            TimelineMetric.Temp -> sem.tempCurve
-                            else -> if (isCharge) sem.charging else sem.discharging
-                        }
-                        val segPts = mutableListOf(coords[i])
-                        var j = i + 1
-                        while (j <= validPoints.lastIndex) {
-                            if (validPoints[j].charging != isCharge) break
-                            segPts.add(coords[j])
-                            j++
-                        }
-                        val endIdx = (j - 1).coerceAtLeast(i + 1).coerceAtMost(coords.lastIndex)
-                        if (segPts.size == 1) segPts.add(coords[endIdx])
-                        val smoothed = smoothCurvePoints(
-                            pts = segPts,
-                            collapseFlatY = metric == TimelineMetric.Level,
-                            minY = topPad,
-                            maxY = baselineY,
-                            minDxPx = 9.dp.toPx()
+                    // Crisp hairline dashed grid lines (100%, 50%, 0%)
+                    listOf(0f, 0.5f, 1f).forEach { frac ->
+                        val y = topPad + plotH * frac
+                        drawLine(
+                            color = gridColor,
+                            start = Offset(0f, y),
+                            end = Offset(w, y),
+                            strokeWidth = 0.85.dp.toPx(),
+                            pathEffect = if (frac == 1f) null else dashEffect
                         )
-                        val linePath = Path()
-                        val fillPath = Path()
-                        appendMonotoneCubic(linePath, smoothed, moveToFirst = true)
-                        fillPath.moveTo(smoothed.first().x, baselineY)
-                        fillPath.lineTo(smoothed.first().x, smoothed.first().y)
-                        appendMonotoneCubic(fillPath, smoothed, moveToFirst = false)
-                        fillPath.lineTo(smoothed.last().x, baselineY)
-                        fillPath.close()
+                    }
 
-                        drawPath(
-                            path = fillPath,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(segColor.copy(alpha = 0.28f), segColor.copy(alpha = 0.02f)),
-                                startY = topPad,
-                                endY = baselineY
+                    // Screen coordinates
+                    val coords = validPoints.mapIndexed { i, p ->
+                        val tx = if (maxT > minT) (p.ts.toFloat() - minT) / (maxT - minT) else i.toFloat() / (validPoints.size - 1)
+                        val x = tx.coerceIn(0f, 1f) * w
+                        val v = values[i]
+                        val y = topPad + (1f - ((v - minY) / yRange).coerceIn(0f, 1f)) * plotH
+                        Offset(x, y)
+                    }
+
+                    val revealX = w * reveal.value
+                    fun segMaxGapMs(isCharge: Boolean) = if (isCharge) 15 * 60_000L else 60 * 60_000L
+
+                    clipRect(left = 0f, top = 0f, right = revealX, bottom = size.height) {
+                        // Subtle structured Screen-On strip track tucked directly under 0%
+                        if (metric == TimelineMetric.Level) {
+                            val stripH = 4.dp.toPx()
+                            val stripTop = baselineY + 8.dp.toPx()
+                            drawRoundRect(
+                                color = screenTrackColor,
+                                topLeft = Offset(0f, stripTop),
+                                size = Size(w, stripH),
+                                cornerRadius = CornerRadius(stripH / 2f, stripH / 2f)
                             )
-                        )
-                        drawPath(
-                            path = linePath,
-                            color = segColor,
-                            style = Stroke(width = 3.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        )
-                        i = endIdx
+                            for (i in 0 until validPoints.lastIndex) {
+                                val p = validPoints[i]
+                                val dt = validPoints[i + 1].ts - p.ts
+                                if (p.screenOn && !p.charging && dt in 1..30 * 60_000L) {
+                                    val segW = (coords[i + 1].x - coords[i].x).coerceAtLeast(3.dp.toPx())
+                                    drawRoundRect(
+                                        color = screenBandColor,
+                                        topLeft = Offset(coords[i].x, stripTop),
+                                        size = Size(segW, stripH),
+                                        cornerRadius = CornerRadius(stripH / 2f, stripH / 2f)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Segment-by-segment smooth curve; breaks cleanly across unlogged time gaps!
+                        var i = 0
+                        while (i < validPoints.lastIndex) {
+                            val isCharge = validPoints[i + 1].charging
+                            val gapMs = validPoints[i + 1].ts - validPoints[i].ts
+                            val segColor = when (metric) {
+                                TimelineMetric.Temp -> sem.tempCurve
+                                else -> if (isCharge) sem.charging else sem.discharging
+                            }
+
+                            // If there is a large unlogged gap between consecutive points, draw an honest faint dotted connector (no fake dome/fill!)
+                            if (gapMs > segMaxGapMs(isCharge)) {
+                                drawLine(
+                                    color = scheme.onSurfaceVariant.copy(alpha = 0.28f),
+                                    start = coords[i],
+                                    end = coords[i + 1],
+                                    strokeWidth = 1.4.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    pathEffect = gapEffect
+                                )
+                                i++
+                                continue
+                            }
+
+                            val segPts = mutableListOf(coords[i])
+                            var j = i + 1
+                            while (j <= validPoints.lastIndex) {
+                                val dt = validPoints[j].ts - validPoints[j - 1].ts
+                                if (validPoints[j].charging != isCharge || dt > segMaxGapMs(isCharge)) break
+                                segPts.add(coords[j])
+                                j++
+                            }
+                            val endIdx = (j - 1).coerceAtLeast(i + 1).coerceAtMost(coords.lastIndex)
+                            if (segPts.size >= 2) {
+                                val smoothed = smoothCurvePoints(
+                                    pts = segPts,
+                                    collapseFlatY = metric == TimelineMetric.Level,
+                                    minY = topPad,
+                                    maxY = baselineY,
+                                    minDxPx = 10.dp.toPx()
+                                )
+                                val linePath = Path()
+                                val fillPath = Path()
+                                appendMonotoneCubic(linePath, smoothed, moveToFirst = true)
+                                fillPath.moveTo(smoothed.first().x, baselineY)
+                                fillPath.lineTo(smoothed.first().x, smoothed.first().y)
+                                appendMonotoneCubic(fillPath, smoothed, moveToFirst = false)
+                                fillPath.lineTo(smoothed.last().x, baselineY)
+                                fillPath.close()
+
+                                drawPath(
+                                    path = fillPath,
+                                    brush = Brush.verticalGradient(
+                                        colors = listOf(segColor.copy(alpha = 0.20f), segColor.copy(alpha = 0.01f)),
+                                        startY = topPad,
+                                        endY = baselineY
+                                    )
+                                )
+                                drawPath(
+                                    path = linePath,
+                                    color = segColor,
+                                    style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                )
+                            }
+                            i = endIdx
+                        }
                     }
-                }
 
-                // Latest live endpoint dot
-                val lastCoord = coords.last()
-                val lastColor = when (metric) {
-                    TimelineMetric.Temp -> sem.tempCurve
-                    else -> if (validPoints.last().charging) sem.charging else sem.discharging
-                }
-                drawCircle(lastColor.copy(alpha = 0.28f), radius = 10.dp.toPx(), center = lastCoord)
-                drawCircle(lastColor, radius = 4.8.dp.toPx(), center = lastCoord)
-                drawCircle(scheme.surfaceContainerLow, radius = 2.dp.toPx(), center = lastCoord)
-
-                // Interactive scrub crosshair & glowing node
-                scrubIdx?.let { si ->
-                    val sc = coords.getOrNull(si) ?: return@let
-                    val sp = validPoints[si]
-                    val sColor = when (metric) {
+                    // Live endpoint ring dot
+                    val lastCoord = coords.last()
+                    val lastColor = when (metric) {
                         TimelineMetric.Temp -> sem.tempCurve
-                        else -> if (sp.charging) sem.charging else sem.discharging
+                        else -> if (validPoints.last().charging) sem.charging else sem.discharging
                     }
-                    drawLine(
-                        color = sColor.copy(alpha = 0.55f),
-                        start = Offset(sc.x, topPad - 6.dp.toPx()),
-                        end = Offset(sc.x, baselineY),
-                        strokeWidth = 1.6.dp.toPx(),
-                        pathEffect = dashEffect
-                    )
-                    drawCircle(sColor.copy(alpha = 0.30f), radius = 12.dp.toPx(), center = sc)
-                    drawCircle(sColor, radius = 6.dp.toPx(), center = sc)
-                    drawCircle(Color.White, radius = 2.4.dp.toPx(), center = sc)
+                    drawCircle(lastColor.copy(alpha = 0.22f), radius = 9.dp.toPx(), center = lastCoord)
+                    drawCircle(lastColor, radius = 4.2.dp.toPx(), center = lastCoord)
+                    drawCircle(scheme.surfaceContainerLow, radius = 1.8.dp.toPx(), center = lastCoord)
+
+                    // Interactive scrub crosshair & node
+                    scrubIdx?.let { si ->
+                        val sc = coords.getOrNull(si) ?: return@let
+                        val sp = validPoints[si]
+                        val sColor = when (metric) {
+                            TimelineMetric.Temp -> sem.tempCurve
+                            else -> if (sp.charging) sem.charging else sem.discharging
+                        }
+                        drawLine(
+                            color = sColor.copy(alpha = 0.55f),
+                            start = Offset(sc.x, topPad),
+                            end = Offset(sc.x, baselineY),
+                            strokeWidth = 1.4.dp.toPx(),
+                            pathEffect = dashEffect
+                        )
+                        drawCircle(sColor.copy(alpha = 0.28f), radius = 11.dp.toPx(), center = sc)
+                        drawCircle(sColor, radius = 5.4.dp.toPx(), center = sc)
+                        drawCircle(Color.White, radius = 2.1.dp.toPx(), center = sc)
+                    }
                 }
             }
 
-            // Minimal y-axis max/min labels overlaid subtly
-            val maxLabel = when (metric) {
-                TimelineMetric.Level -> "100%"
-                TimelineMetric.Power -> "${Calc.fmtNumber(maxY.toDouble(), 0)}W"
-                TimelineMetric.Temp -> "${Calc.fmtNumber(maxY.toDouble(), 0)}°"
+            // Right-aligned tabular axis labels (never collide with curve!)
+            Column(
+                Modifier
+                    .padding(start = 8.dp, top = 4.dp, bottom = if (metric == TimelineMetric.Level) 16.dp else 4.dp)
+                    .width(36.dp)
+                    .fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text(maxAxisLabel, style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant.copy(alpha = 0.78f))
+                Text(midAxisLabel, style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant.copy(alpha = 0.62f))
+                Text(minAxisLabel, style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant.copy(alpha = 0.78f))
             }
-            val minLabel = when (metric) {
-                TimelineMetric.Level -> "0%"
-                TimelineMetric.Power -> "0W"
-                TimelineMetric.Temp -> "${Calc.fmtNumber(minY.toDouble(), 0)}°"
-            }
-            Text(maxLabel, style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant.copy(alpha = 0.78f), modifier = Modifier.align(Alignment.TopStart).padding(top = 2.dp))
-            Text(minLabel, style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant.copy(alpha = 0.78f), modifier = Modifier.align(Alignment.BottomStart).padding(bottom = 24.dp))
         }
 
-        Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            Modifier.fillMaxWidth().padding(end = 44.dp, top = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(Calc.fmtTime(validPoints.first().ts), style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant)
             if (validPoints.size > 2) {
-                Text(Calc.fmtTime(validPoints[validPoints.size / 2].ts), style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant.copy(alpha = 0.7f))
+                val midTs = (validPoints.first().ts + validPoints.last().ts) / 2L
+                Text(Calc.fmtTime(midTs), style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant.copy(alpha = 0.7f))
             }
             Text("Now · ${Calc.fmtTime(validPoints.last().ts)}", style = MaterialTheme.typography.labelSmall.tabular(), color = scheme.onSurfaceVariant)
         }

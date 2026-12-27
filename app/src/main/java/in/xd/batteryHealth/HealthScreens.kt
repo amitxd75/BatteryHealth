@@ -109,9 +109,17 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
 
         Spacer(Modifier.height(10.dp))
 
-        // Signature Expressive Hero with Monumental Readout + Architectural Battery Health Cell
+        // Style 4 Liquid Meniscus Hero (calm flat Health % on battery; live dual-wave + bubbles when charging)
+        val isChargingLive = s.charging && !s.full
+        val heroBg = if (isChargingLive) sem.healthyContainer else MaterialTheme.colorScheme.primaryContainer
+        val heroInk = if (isChargingLive) sem.onHealthyContainer else MaterialTheme.colorScheme.onPrimaryContainer
+        val chargeEtaMs = if (isChargingLive) Calc.chargeEtaMs(s, repo.activeSession, 100, recentSessions = repo.sessions) else null
+
         AppHero(
             modifier = Modifier.staggeredEnter(0),
+            container = heroBg,
+            contentColor = heroInk,
+            accentGlow = heroInk.copy(alpha = 0.08f),
             sharedKey = "hero_health",
             onClick = { open("how") }
         ) {
@@ -119,75 +127,69 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (h.healthPct != null) {
-                    val badge = when {
-                        h.healthPct >= 90 -> "Like New"
-                        h.healthPct >= 80 -> "Healthy"
-                        else -> "Degraded"
-                    }
-                    Pill(
-                        text = badge,
-                        container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
-                        content = MaterialTheme.colorScheme.onPrimaryContainer,
-                        icon = if (h.healthPct >= 80) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber
-                    )
-                } else {
-                    Pill(
-                        text = if (h.tooLow) "Below 50%" else "Calibrating",
-                        container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
-                        content = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    when {
-                        h.healthPct == null -> "No reading"
-                        h.direct -> "Direct"
-                        h.estimate -> "Estimate"
-                        else -> "Combined"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
-                    modifier = Modifier.weight(1f)
+                BatteryHealthCell(
+                    healthPct = h.healthPct?.toFloat(),
+                    liveLevelPct = s.level,
+                    charging = isChargingLive,
+                    accentColor = heroInk,
+                    containerColor = heroBg,
+                    waveHighlightColor = if (isChargingLive) sem.charging else heroInk
                 )
-                if (s.charging && !s.full) {
-                    s.powerW?.takeIf { it > 0.05 }?.let { w ->
-                        Pill(
-                            text = "${Calc.fmtNumber(w, if (w >= 10) 0 else 1)}W",
-                            container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
-                            content = MaterialTheme.colorScheme.onPrimaryContainer,
-                            icon = Icons.Rounded.Bolt
-                        )
+
+                Spacer(Modifier.width(18.dp))
+
+                Column(Modifier.weight(1f)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (isChargingLive) {
+                            val wLabel = s.powerW?.takeIf { it > 0.05 }?.let { " · ${Calc.fmtNumber(it, if (it >= 10) 0 else 1)} W" } ?: ""
+                            Pill(
+                                text = "Charging$wLabel",
+                                container = heroInk.copy(alpha = 0.14f),
+                                content = heroInk,
+                                icon = Icons.Rounded.Bolt
+                            )
+                        } else if (h.healthPct != null) {
+                            val badge = when {
+                                h.healthPct >= 90 -> "Like New"
+                                h.healthPct >= 80 -> "Healthy"
+                                else -> "Degraded"
+                            }
+                            Pill(
+                                text = badge,
+                                container = heroInk.copy(alpha = 0.14f),
+                                content = heroInk,
+                                icon = if (h.healthPct >= 80) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber
+                            )
+                        } else {
+                            Pill(
+                                text = if (h.tooLow) "Below 50%" else "Calibrating",
+                                container = heroInk.copy(alpha = 0.14f),
+                                content = heroInk
+                            )
+                        }
                     }
-                }
-            }
 
-            Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(10.dp))
 
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f).padding(end = 14.dp)) {
                     if (h.healthPct != null) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             RollingDigits(
                                 text = h.healthPct.roundToInt().toString(),
                                 style = MaterialTheme.typography.displayLarge.copy(
                                     fontFamily = GoogleSansDisplay,
-                                    fontSize = 62.sp,
-                                    lineHeight = 62.sp,
+                                    fontSize = 58.sp,
+                                    lineHeight = 58.sp,
                                     letterSpacing = (-2.2).sp
                                 ),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = heroInk,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
                                 "%",
                                 style = MaterialTheme.typography.headlineMedium.copy(fontFamily = GoogleSansDisplay),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                color = heroInk.copy(alpha = 0.78f),
                                 fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(bottom = 8.dp, start = 2.dp)
+                                modifier = Modifier.padding(bottom = 7.dp, start = 2.dp)
                             )
                         }
                         Spacer(Modifier.height(2.dp))
@@ -201,18 +203,18 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                             },
                             style = MaterialTheme.typography.titleSmall.tabular(),
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.94f),
+                            color = heroInk.copy(alpha = 0.94f),
                             maxLines = 1
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             when {
-                                h.direct -> "Measured directly at 100%."
-                                capText != null && origText != null -> "Real capacity estimated across your charges."
-                                else -> "Set rated capacity in Settings."
+                                isChargingLive && chargeEtaMs != null -> "Charging live at ${s.level ?: "—"}% · Full in ${Calc.fmtDurationCompact(chargeEtaMs)}"
+                                isChargingLive -> "Charging live at ${s.level ?: "—"}% · ${s.plugLabel}"
+                                else -> "80% threshold marked · Now ${s.level ?: "—"}%"
                             },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
+                            style = MaterialTheme.typography.bodySmall.tabular(),
+                            color = heroInk.copy(alpha = 0.80f),
                             maxLines = 2
                         )
                     } else {
@@ -223,53 +225,51 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                                 fontWeight = FontWeight.Bold,
                                 lineHeight = 34.sp
                             ),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = heroInk
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
                             when {
+                                isChargingLive -> "Charging live at ${s.level ?: "—"}% · hit 100% once to measure"
                                 s.counterMah == null -> "Keep Monitor on and log a charge."
                                 h.tooLow -> "Now ${s.level}%. Reach 50% for estimate or 100% for exact."
                                 else -> "Charge by 20%+ or hit 100% once."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                            color = heroInk.copy(alpha = 0.82f),
                             maxLines = 3
                         )
                     }
                 }
-
-                BatteryHealthCell(
-                    healthPct = h.healthPct?.toFloat(),
-                    liveLevelPct = s.level,
-                    charging = s.charging && !s.full,
-                    accentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                )
             }
 
-            // Compact inline footer inside hero with live % + comparison / method summary
+            // Compact inline footer inside hero with live telemetry / method summary
             val footerLeft = when {
+                isChargingLive -> listOfNotNull(
+                    s.currentMa?.let { "${Calc.fmtNumber(abs(it), 0)} mA" },
+                    s.tempC?.let { "${Calc.fmtNumber(it)}°C" }
+                ).joinToString(" · ").ifBlank { s.plugLabel }
                 h.healthPct != null && prefs.settingsPct > 0 -> {
                     val diff = h.healthPct - prefs.settingsPct
-                    if (abs(diff) <= 0.5) "Now ${s.level ?: "—"}% · Matches Settings (${prefs.settingsPct}%)"
-                    else "Now ${s.level ?: "—"}% · Settings ${prefs.settingsPct}% (${if (diff > 0) "+" else "−"}${Calc.fmtNumber(abs(diff))})"
+                    if (abs(diff) <= 0.5) "Matches Settings (${prefs.settingsPct}%)"
+                    else "Settings ${prefs.settingsPct}% (${if (diff > 0) "+" else "−"}${Calc.fmtNumber(abs(diff))})"
                 }
                 h.healthPct != null && !h.direct && prefs.chargeLimit in 1..99 ->
-                    "Now ${s.level ?: "—"}% · Limit ${prefs.chargeLimit}% (hit 100% once)"
+                    "Limit ${prefs.chargeLimit}% · hit 100% once"
                 h.healthPct != null && h.methods.isNotEmpty() -> {
                     val count = h.methods.count { it.included }
-                    "Now ${s.level ?: "—"}% · $count ${if (count == 1) "method" else "methods"} counted"
+                    "$count ${if (count == 1) "method" else "methods"} counted"
                 }
-                else -> "Now ${s.level ?: "—"}% · Tap to inspect methods"
+                else -> "Tap to inspect methods"
             }
             Spacer(Modifier.height(14.dp))
-            Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)))
+            Box(Modifier.fillMaxWidth().height(1.dp).background(heroInk.copy(alpha = 0.14f)))
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     footerLeft,
                     style = MaterialTheme.typography.labelMedium.tabular(),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.90f),
+                    color = heroInk.copy(alpha = 0.90f),
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -277,7 +277,7 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                 Text(
                     Calc.fmtTime(s.ts),
                     style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.74f)
+                    color = heroInk.copy(alpha = 0.74f)
                 )
             }
         }
