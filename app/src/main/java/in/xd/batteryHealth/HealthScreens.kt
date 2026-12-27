@@ -3,7 +3,9 @@ package `in`.xd.batteryHealth
 import android.content.Context
 import android.os.PowerManager
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,7 +63,8 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 @Composable
-fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
+fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState = rememberScrollState()) {
+    repo.uiVersion
     val s = repo.snapshot
     val h = repo.health
     val prefs = repo.prefs
@@ -76,7 +79,7 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = Spacing.md)
             .padding(bottom = Spacing.bottomBarClearance)
             .navigationBarsPadding()
@@ -150,14 +153,15 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
 
             Spacer(Modifier.height(16.dp))
 
-            // Creative animated 10-cell horizontal battery icon inspired by M3 Expressive motion
-            SegmentedBatteryHeroArt(
-                percent = h.healthPct?.toFloat(),
-                height = 68.dp,
-                fillColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                shellColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.24f),
-                emptyCellColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.13f),
-                charging = s.charging && !s.full
+            // Original 2-state battery health meter (calm static when unplugged, live bolt badge while charging — no perpetual shine!)
+            BatteryHealthMeter(
+                healthPct = h.healthPct?.toFloat(),
+                liveLevelPct = s.level,
+                charging = s.charging && !s.full,
+                watts = s.powerW?.takeIf { s.charging && !s.full && it > 0.05 },
+                accentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
+                chargingAccent = sem.charging
             )
 
             Spacer(Modifier.height(16.dp))
@@ -215,7 +219,10 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit) {
                     else "Settings ${prefs.settingsPct}% · ${if (diff > 0) "+" else "−"}${Calc.fmtNumber(abs(diff))} pts"
                 }
                 h.healthPct != null && !h.direct && prefs.chargeLimit in 1..99 -> "Limit ${prefs.chargeLimit}% · charge to 100% once for exact"
-                h.healthPct != null && h.methods.isNotEmpty() -> "${h.methods.count { it.included }} methods counted · tap to inspect"
+                h.healthPct != null && h.methods.isNotEmpty() -> {
+                    val count = h.methods.count { it.included }
+                    "$count ${if (count == 1) "method" else "methods"} counted · tap to inspect"
+                }
                 h.healthPct != null -> "Tap for measurement breakdown"
                 else -> "Tap to view measurement methods"
             }
@@ -600,6 +607,7 @@ fun ReadingsScreen(repo: AppRepo, onBack: () -> Unit) {
 
 @Composable
 fun CareScreen(repo: AppRepo, onBack: () -> Unit) {
+    repo.uiVersion
     val care = repo.care
     val sem = batteryColors
     SubScreen(title = "Battery Care", subtitle = "Last ${care.windowDays} days · ${care.sessionsCount} charges", onBack = onBack) {
@@ -645,7 +653,12 @@ fun CareScreen(repo: AppRepo, onBack: () -> Unit) {
                     Modifier.fillMaxWidth().clip(shape).background(MaterialTheme.colorScheme.surfaceContainerLow).padding(16.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(habit.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                        Text(
+                            habit.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
                         Text("${Calc.fmtNumber(habit.earned, 0)} / ${Calc.fmtNumber(habit.max, 0)}", style = MaterialTheme.typography.labelLarge.tabular(), color = barColor)
                     }
                     Spacer(Modifier.height(8.dp))
@@ -781,6 +794,9 @@ fun TemperatureScreen(repo: AppRepo, onBack: () -> Unit) {
 
 @Composable
 fun OvernightScreen(repo: AppRepo, onBack: () -> Unit) {
+    repo.uiVersion
+    repo.prefsVersion
+    val sem = batteryColors
     val nights = repo.nights.sortedByDescending { it.end }
     val latest = nights.firstOrNull()
     val prefs = repo.prefs
@@ -788,41 +804,113 @@ fun OvernightScreen(repo: AppRepo, onBack: () -> Unit) {
     val s = repo.snapshot
     val drainRunning = prefs.drainStart > 0
 
-    SubScreen(title = "Overnight Drain", onBack = onBack) {
+    SubScreen(title = "Overnight Drain", subtitle = "Standby loss & deep sleep", onBack = onBack) {
         Spacer(Modifier.height(6.dp))
         AppHero(sharedKey = "tile_overnight") {
-            Text("LAST NIGHT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f), letterSpacing = 1.2.sp)
-            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("LAST NIGHT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f), letterSpacing = 1.2.sp, modifier = Modifier.weight(1f))
+                if (latest != null) {
+                    val (label, tint) = when {
+                        latest.rate <= 0.8 -> "Excellent" to sem.healthy
+                        latest.rate <= 1.5 -> "Normal" to sem.caution
+                        else -> "High drain" to sem.critical
+                    }
+                    Pill(label, container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f), content = MaterialTheme.colorScheme.onPrimaryContainer, leadingDot = tint, dotActive = false)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
             if (latest != null) {
+                val deepFrac = (latest.deepSleepPct / 100.0).toFloat().coerceIn(0f, 1f)
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text("−${Calc.fmtNumber(latest.rate)}", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                    RollingDigits(
+                        "−${Calc.fmtNumber(latest.rate)}",
+                        style = MaterialTheme.typography.displayMedium.copy(fontFamily = GoogleSansDisplay),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.Bold
+                    )
                     Text("%/h", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.74f), modifier = Modifier.padding(bottom = 7.dp, start = 4.dp))
                 }
                 Text("${latest.startLevel}% → ${latest.endLevel}% · ${Calc.fmtDurationCompact(latest.end - latest.start)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f))
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
+                // Sleep composition pill bar: deep sleep vs awake off
+                Row(Modifier.fillMaxWidth().height(10.dp).clip(PillShape), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (deepFrac > 0.01f) {
+                        Box(Modifier.weight(deepFrac.coerceAtLeast(0.05f)).fillMaxSize().clip(PillShape).background(MaterialTheme.colorScheme.onPrimaryContainer))
+                    }
+                    if (1f - deepFrac > 0.01f) {
+                        Box(Modifier.weight((1f - deepFrac).coerceAtLeast(0.05f)).fillMaxSize().clip(PillShape).background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.25f)))
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
                 Row(Modifier.fillMaxWidth()) {
                     OvernightStat("Used", if (latest.usedMah > 0) "${Calc.fmtInt(latest.usedMah)} mAh" else "—", Modifier.weight(1f))
                     OvernightStat("Deep sleep", "${Calc.fmtNumber(latest.deepSleepPct, 0)}%", Modifier.weight(1f))
+                    OvernightStat("Awake", "${(100 - latest.deepSleepPct.roundToInt()).coerceAtLeast(0)}%", Modifier.weight(1f))
                     OvernightStat("Checks", latest.wakeChecks.toString(), Modifier.weight(1f))
                 }
             } else {
-                Text("No night recorded", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                Text("Leave unplugged with screen off 3+ h between 00:00 and 05:59.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                Text("No night recorded yet", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text("Leave unplugged with screen off for 3+ h between 00:00 and 05:59, or run a manual test below.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
             }
         }
         if (nights.size >= 2) {
+            val avgRate = nights.map { it.rate }.average()
+            val avgDeep = nights.map { it.deepSleepPct }.average()
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                MetricCard("Average", "${Calc.fmtNumber(nights.map { it.rate }.average())} %/h", "${nights.size} nights", Modifier.weight(1f), iconVec = Icons.Rounded.Bedtime)
-                MetricCard("Deep sleep", "${Calc.fmtNumber(nights.map { it.deepSleepPct }.average(), 0)}%", "Avg doze share", Modifier.weight(1f), iconVec = Icons.Rounded.Schedule)
+                MetricCard("Average", "${Calc.fmtNumber(avgRate)} %/h", "${nights.size} nights", Modifier.weight(1f), iconVec = Icons.Rounded.Bedtime)
+                MetricCard("Deep sleep", "${Calc.fmtNumber(avgDeep, 0)}%", "Avg doze share", Modifier.weight(1f), iconVec = Icons.Rounded.Schedule)
+            }
+            Spacer(Modifier.height(10.dp))
+            // Night-over-night drain bar chart
+            AppCard(color = MaterialTheme.colorScheme.surfaceContainerLow, padding = PaddingValues(16.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Recent nights", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    Text("Avg ${Calc.fmtNumber(avgRate)}%/h", style = MaterialTheme.typography.labelSmall.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Spacer(Modifier.height(12.dp))
+                val chartNights = nights.take(7).reversed()
+                val maxRate = (chartNights.maxOf { it.rate }.coerceAtLeast(1.0) * 1.15)
+                Row(
+                    Modifier.fillMaxWidth().height(96.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    chartNights.forEach { n ->
+                        val frac = (n.rate / maxRate).toFloat().coerceIn(0.08f, 1f)
+                        val barColor = when {
+                            n.rate <= 0.8 -> sem.healthy
+                            n.rate <= 1.5 -> sem.caution
+                            else -> sem.critical
+                        }
+                        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(Calc.fmtNumber(n.rate, 1), style = MaterialTheme.typography.labelSmall.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height((60.dp * frac).coerceAtLeast(8.dp))
+                                    .clip(RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp, bottomStart = 4.dp, bottomEnd = 4.dp))
+                                    .background(barColor)
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(Calc.fmtShortDate(n.start).substringBefore(" "), style = MaterialTheme.typography.labelSmall.tabular(), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                    }
+                }
             }
         }
 
         SectionLabel("Manual test")
         AppCard {
             if (!drainRunning) {
-                Text("Start before sleep and stop when you wake.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RoundIcon(Icons.Rounded.Bedtime, tint = MaterialTheme.colorScheme.onSecondaryContainer, bg = MaterialTheme.colorScheme.secondaryContainer)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Start before sleep and stop when you wake for a clean standby test.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(12.dp))
                 PrimaryButton("Start manual test", onClick = {
                     if (s.plugged) repo.showNotice("Unplug charger first")
                     else { repo.startManualDrain(); repo.showNotice("Manual overnight test started") }
@@ -832,9 +920,9 @@ fun OvernightScreen(repo: AppRepo, onBack: () -> Unit) {
                 val used = s.level?.let { max(0, prefs.drainLevel - it) } ?: 0
                 val rate = if (elapsed > 36_000L && !s.plugged) used / (elapsed / 3_600_000.0) else null
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PulseDot(if (s.plugged) batteryColors.caution else batteryColors.healthy, active = !s.plugged)
+                    PulseDot(if (s.plugged) sem.caution else sem.healthy, active = !s.plugged)
                     Spacer(Modifier.width(6.dp))
-                    Text(if (s.plugged) "Paused while charging" else "Running · ${Calc.fmtDurationCompact(elapsed)}", style = MaterialTheme.typography.titleMedium)
+                    Text(if (s.plugged) "Paused while charging" else "Running · ${Calc.fmtDurationCompact(elapsed)}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                 }
                 Spacer(Modifier.height(8.dp))
                 InfoRow("Level", "${prefs.drainLevel}% → ${s.level?.let { "$it%" } ?: "—"}")
@@ -849,31 +937,38 @@ fun OvernightScreen(repo: AppRepo, onBack: () -> Unit) {
             SectionLabel("History")
             GroupedContainer(nights.size) { i, shape ->
                 val n = nights[i]
+                val rateColor = when {
+                    n.rate <= 0.8 -> sem.healthy
+                    n.rate <= 1.5 -> sem.caution
+                    else -> sem.critical
+                }
                 GroupedActionTile(
                     title = Calc.fmtDateTime(n.start),
                     subtitle = "${n.startLevel}% → ${n.endLevel}% · ${Calc.fmtDurationCompact(n.end - n.start)} · ${Calc.fmtNumber(n.deepSleepPct, 0)}% deep",
                     value = "−${Calc.fmtNumber(n.rate)}%/h",
+                    valueColor = rateColor,
                     shape = shape,
                     showChevron = false
                 )
             }
         }
 
-        SectionLabel("Settings")
+        SectionLabel("Detection")
         GroupedContainer(2) { i, shape ->
             when (i) {
-                0 -> GroupedToggleTile("Auto-detect nights", shape, prefs.nightAuto, { prefs.nightAuto = it; if (!it) prefs.nightCand = null; repo.bump() }, subtitle = "3+ hours screen off overnight")
-                else -> GroupedToggleTile("Morning summary", shape, prefs.nightNotify, { prefs.nightNotify = it; repo.bump() }, subtitle = "Show overnight drain rate notification")
+                0 -> GroupedToggleTile("Auto-detect nights", shape, prefs.nightAuto, { prefs.nightAuto = it; if (!it) prefs.nightCand = null; repo.notifyPrefs() }, subtitle = "Optional · logs 3+ h screen off overnight")
+                else -> GroupedToggleTile("Morning summary", shape, prefs.nightNotify, { prefs.nightNotify = it; repo.notifyPrefs() }, subtitle = "Show overnight drain rate on wake")
             }
         }
+        HelpCard("Healthy standby drain is typically under 0.8%/h on Wi-Fi. Turning auto-detect off doesn't affect health, charging, or usage tracking.")
     }
 }
 
 @Composable
 private fun OvernightStat(label: String, value: String, modifier: Modifier = Modifier) {
-    Column(modifier) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f))
-        Text(value, style = MaterialTheme.typography.titleSmall.tabular(), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
+    Column(modifier.padding(end = 6.dp)) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f), maxLines = 1)
+        Text(value, style = MaterialTheme.typography.titleSmall.tabular(), color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 

@@ -32,6 +32,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -77,113 +81,166 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Creative 10-cell horizontal segmented battery artwork inspired by ColorOS Enhancer's Scene.HEALTH:
- * rounded outer shell + terminal nub + 10 asymmetrically rounded cells with partial fill,
- * sweeping soft highlight shimmer, electric pulse while charging, and calm scanning pulse when unmeasured.
+ * Original 2-state Battery Health Meter:
+ *  - Calm static precision bar with an 80% benchmark tick when unplugged (no perpetual shine!).
+ *  - Alive charging state featuring a softly pulsing bolt badge + live wattage when plugged in.
  */
 @Composable
-fun SegmentedBatteryHeroArt(
-    percent: Float?,
+fun BatteryHealthMeter(
+    healthPct: Float?,
+    liveLevelPct: Int?,
+    charging: Boolean,
+    watts: Double?,
     modifier: Modifier = Modifier,
-    height: Dp = 66.dp,
-    fillColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    shellColor: Color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.20f),
-    emptyCellColor: Color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
-    charging: Boolean = false
+    accentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    trackColor: Color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.16f),
+    chargingAccent: Color = batteryColors.charging
 ) {
-    val targetPct = (percent ?: 0f).coerceIn(0f, 100f)
-    val animPct by animateFloatAsState(
-        targetValue = targetPct,
-        animationSpec = ExpressiveMotion.screenTween(750),
-        label = "seg-bat-pct"
+    val targetFrac = ((healthPct ?: (liveLevelPct?.toFloat() ?: 0f)) / 100f).coerceIn(0f, 1f)
+    val animFrac by animateFloatAsState(
+        targetValue = targetFrac,
+        animationSpec = ExpressiveMotion.screenTween(620),
+        label = "bh-meter-frac"
     )
-    val inf = rememberInfiniteTransition(label = "seg-bat-shimmer")
-    val shimmerPos by inf.animateFloat(
-        initialValue = -2.2f,
-        targetValue = 13.5f,
-        animationSpec = infiniteRepeatable(
-            tween(durationMillis = if (charging) 1850 else 2900, easing = LinearEasing)
-        ),
-        label = "shimmer"
-    )
-    val unmeasured = percent == null
+    // Gentle breathing ONLY in the charging state — calm and still when unplugged.
+    val pulseAlpha = if (charging) {
+        val inf = rememberInfiniteTransition(label = "bh-chg-pulse")
+        inf.animateFloat(
+            initialValue = 0.68f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1150, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "alpha"
+        ).value
+    } else 1f
 
-    Canvas(modifier.fillMaxWidth().height(height)) {
-        val h = size.height
-        val w = size.width
-        val nubW = h * 0.11f
-        val nubGap = h * 0.055f
-        val bodyW = w - nubW - nubGap
-        val strokeW = (h * 0.045f).coerceAtLeast(2.dp.toPx())
-        val outerR = h * 0.30f
-
-        // Right terminal nub
-        val nubH = h * 0.38f
-        drawRoundRect(
-            color = shellColor,
-            topLeft = Offset(bodyW + nubGap, (h - nubH) / 2f),
-            size = Size(nubW, nubH),
-            cornerRadius = CornerRadius(nubW * 0.55f, nubW * 0.55f)
-        )
-
-        // Outer battery frame
-        drawRoundRect(
-            color = shellColor,
-            topLeft = Offset(strokeW / 2f, strokeW / 2f),
-            size = Size(bodyW - strokeW, h - strokeW),
-            cornerRadius = CornerRadius(outerR, outerR),
-            style = Stroke(width = strokeW)
-        )
-
-        // 10 rounded cells inside the frame
-        val innerPad = h * 0.115f
-        val cellGap = (h * 0.058f).coerceAtLeast(3.dp.toPx())
-        val cellsCount = 10
-        val usableW = bodyW - innerPad * 2f - cellGap * (cellsCount - 1)
-        val cellW = (usableW / cellsCount).coerceAtLeast(4f)
-        val cellH = h - innerPad * 2f
-        val cellTop = innerPad
-        val endR = CornerRadius(cellH * 0.28f, cellH * 0.28f)
-        val midR = CornerRadius(cellH * 0.10f, cellH * 0.10f)
-
-        for (i in 0 until cellsCount) {
-            val left = innerPad + i * (cellW + cellGap)
-            val right = left + cellW
-            val tl = if (i == 0) endR else midR
-            val bl = if (i == 0) endR else midR
-            val tr = if (i == cellsCount - 1) endR else midR
-            val br = if (i == cellsCount - 1) endR else midR
-            val cellPath = Path().apply {
-                addRoundRect(RoundRect(left, cellTop, right, cellTop + cellH, tl, tr, br, bl))
-            }
-            val cellFillFrac = ((animPct / 10f) - i).coerceIn(0f, 1f)
-            val shimmerWave = (1f - abs(i - shimmerPos) / 2.2f).coerceIn(0f, 1f)
-
-            drawPath(cellPath, color = emptyCellColor)
-
-            if (cellFillFrac > 0.005f) {
-                clipPath(cellPath) {
-                    val fillW = cellW * cellFillFrac
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        // Architectural precision meter bar with 80% reference notch
+        Box(
+            Modifier
+                .weight(1f)
+                .height(34.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(trackColor)
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val fillW = size.width * animFrac
+                if (fillW > 2f && healthPct != null) {
                     drawRoundRect(
-                        color = fillColor,
-                        topLeft = Offset(left - 2f, cellTop),
-                        size = Size(fillW + 2f, cellH),
-                        cornerRadius = midR
+                        color = accentColor,
+                        topLeft = Offset.Zero,
+                        size = Size(fillW, size.height),
+                        cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx())
                     )
-                    // Sweeping specular gleam
-                    if (shimmerWave > 0.01f) {
-                        drawRect(
-                            color = Color.White.copy(alpha = shimmerWave * if (charging) 0.36f else 0.22f),
-                            topLeft = Offset(left, cellTop),
-                            size = Size(fillW, cellH)
-                        )
-                    }
                 }
-            } else if (unmeasured && shimmerWave > 0.01f) {
-                // Soft scanning wave across empty battery when health hasn't been measured yet
-                drawPath(cellPath, color = fillColor.copy(alpha = shimmerWave * 0.48f))
+                // Subtle 20% / 40% / 60% / 80% calibration hairlines
+                listOf(0.2f, 0.4f, 0.6f, 0.8f).forEach { mark ->
+                    val mx = size.width * mark
+                    val isBench = mark == 0.8f
+                    val markColor = if (mx < fillW && healthPct != null) {
+                        Color.Black.copy(alpha = if (isBench) 0.28f else 0.14f)
+                    } else {
+                        accentColor.copy(alpha = if (isBench) 0.36f else 0.16f)
+                    }
+                    val tickH = if (isBench) size.height * 0.56f else size.height * 0.32f
+                    val y0 = (size.height - tickH) / 2f
+                    drawLine(markColor, Offset(mx, y0), Offset(mx, y0 + tickH), strokeWidth = (if (isBench) 2.dp else 1.2.dp).toPx(), cap = StrokeCap.Round)
+                }
             }
         }
+        Spacer(Modifier.width(10.dp))
+        // Distinct 2-state status glyph: calm battery icon OR live charging bolt + watts pill
+        if (charging) {
+            Row(
+                Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accentColor.copy(alpha = 0.18f * pulseAlpha + 0.06f))
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    Icons.Rounded.Bolt,
+                    contentDescription = "Charging",
+                    tint = accentColor.copy(alpha = pulseAlpha),
+                    modifier = Modifier.size(18.dp)
+                )
+                if (watts != null && watts > 0.05) {
+                    Spacer(Modifier.width(3.dp))
+                    Text(
+                        "${Calc.fmtNumber(watts, if (watts >= 10) 0 else 1)}W",
+                        style = MaterialTheme.typography.labelMedium.tabular(),
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        } else {
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(trackColor),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.BatteryStd,
+                    contentDescription = "On battery",
+                    tint = accentColor.copy(alpha = 0.85f),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Fritsch–Carlson monotone cubic Hermite spline builder.
+ * Passes smoothly through every sample with zero overshoot (no fake peaks below 0 or above 100%).
+ */
+private fun appendMonotoneCubic(
+    path: Path,
+    pts: List<Offset>,
+    moveToFirst: Boolean
+) {
+    val n = pts.size
+    if (n == 0) return
+    if (moveToFirst) path.moveTo(pts[0].x, pts[0].y)
+    if (n == 1) return
+    if (n == 2) {
+        path.lineTo(pts[1].x, pts[1].y)
+        return
+    }
+    val dx = FloatArray(n - 1) { (pts[it + 1].x - pts[it].x).coerceAtLeast(0.001f) }
+    val m = FloatArray(n - 1) { (pts[it + 1].y - pts[it].y) / dx[it] }
+    val t = FloatArray(n)
+    t[0] = m[0]
+    t[n - 1] = m[n - 2]
+    for (i in 1 until n - 1) {
+        t[i] = if (m[i - 1] * m[i] <= 0f) 0f else (m[i - 1] + m[i]) * 0.5f
+    }
+    for (i in 0 until n - 1) {
+        if (abs(m[i]) < 1e-6f) {
+            t[i] = 0f
+            t[i + 1] = 0f
+        } else {
+            val a = t[i] / m[i]
+            val b = t[i + 1] / m[i]
+            val sumSq = a * a + b * b
+            if (sumSq > 9f) {
+                val tau = 3f / kotlin.math.sqrt(sumSq)
+                t[i] = tau * a * m[i]
+                t[i + 1] = tau * b * m[i]
+            }
+        }
+    }
+    for (i in 0 until n - 1) {
+        val h = dx[i]
+        val c1x = pts[i].x + h / 3f
+        val c1y = pts[i].y + (t[i] * h) / 3f
+        val c2x = pts[i + 1].x - h / 3f
+        val c2y = pts[i + 1].y - (t[i + 1] * h) / 3f
+        path.cubicTo(c1x, c1y, c2x, c2y, pts[i + 1].x, pts[i + 1].y)
     }
 }
 
@@ -463,22 +520,38 @@ fun SessionDetailChart(
                     val areaPath = Path()
                     val bandPath = Path()
 
-                    var segStart = -1
+                    val segLinePts = mutableListOf<Offset>()
+                    val segBasePts = mutableListOf<Offset>()
+                    val segHighPts = mutableListOf<Offset>()
+
+                    fun flushSegment() {
+                        if (segLinePts.isEmpty()) return
+                        val first = segLinePts.first()
+                        val last = segLinePts.last()
+                        appendMonotoneCubic(linePath, segLinePts, moveToFirst = true)
+                        areaPath.moveTo(first.x, topPad + plotH)
+                        areaPath.lineTo(segBasePts.first().x, segBasePts.first().y)
+                        appendMonotoneCubic(areaPath, segBasePts, moveToFirst = false)
+                        areaPath.lineTo(last.x, topPad + plotH)
+                        areaPath.close()
+                        if (activeMode == 0 && hasTwoPowers) {
+                            appendMonotoneCubic(bandPath, segBasePts, moveToFirst = true)
+                            val revHigh = segHighPts.asReversed()
+                            bandPath.lineTo(revHigh.first().x, revHigh.first().y)
+                            appendMonotoneCubic(bandPath, revHigh, moveToFirst = false)
+                            bandPath.close()
+                        }
+                        segLinePts.clear()
+                        segBasePts.clear()
+                        segHighPts.clear()
+                    }
+
                     var i = 0
                     while (i <= samples.lastIndex + 1) {
                         val isCut = i <= samples.lastIndex && cut[i]
                         val isInvalid = i > samples.lastIndex || (activeMode == 2 && baseY[i] <= 0.1f)
-                        if (segStart >= 0 && (isCut || isInvalid)) {
-                            val end = i - 1
-                            areaPath.lineTo(px(end), topPad + plotH)
-                            areaPath.close()
-                            if (activeMode == 0 && hasTwoPowers) {
-                                for (k in end downTo segStart) {
-                                    bandPath.lineTo(px(k), py(highY[k] * reveal.value + yMin * (1f - reveal.value)))
-                                }
-                                bandPath.close()
-                            }
-                            segStart = -1
+                        if (isCut || isInvalid) {
+                            flushSegment()
                         }
                         if (isCut) {
                             val gapFrom = (i - 1).coerceAtLeast(0)
@@ -497,20 +570,13 @@ fun SessionDetailChart(
                             val bv = yMin + (baseY[i] - yMin) * reveal.value
                             val hv = yMin + (highY[i] - yMin) * reveal.value
                             val lv = bv + (hv - bv) * peakBlend
-                            if (segStart < 0) {
-                                linePath.moveTo(bx, py(lv))
-                                areaPath.moveTo(bx, topPad + plotH)
-                                areaPath.lineTo(bx, py(bv))
-                                if (activeMode == 0 && hasTwoPowers) bandPath.moveTo(bx, py(bv))
-                                segStart = i
-                            } else {
-                                linePath.lineTo(bx, py(lv))
-                                areaPath.lineTo(bx, py(bv))
-                                if (activeMode == 0 && hasTwoPowers) bandPath.lineTo(bx, py(bv))
-                            }
+                            segLinePts.add(Offset(bx, py(lv)))
+                            segBasePts.add(Offset(bx, py(bv)))
+                            if (activeMode == 0 && hasTwoPowers) segHighPts.add(Offset(bx, py(hv)))
                         }
                         i++
                     }
+                    flushSegment()
 
                     drawPath(areaPath, color = lineColor.copy(alpha = 0.13f))
                     if (activeMode == 0 && hasTwoPowers) {
@@ -943,25 +1009,24 @@ fun UnifiedTimelineChart(
                         TimelineMetric.Temp -> sem.tempCurve
                         else -> if (isCharge) sem.charging else sem.discharging
                     }
-                    val linePath = Path()
-                    val fillPath = Path()
-                    linePath.moveTo(coords[i].x, coords[i].y)
-                    fillPath.moveTo(coords[i].x, baselineY)
-                    fillPath.lineTo(coords[i].x, coords[i].y)
-
+                    val segPts = mutableListOf(coords[i])
                     var j = i + 1
                     while (j <= validPoints.lastIndex) {
                         val p0 = coords[j - 1]
                         val p1 = coords[j]
                         if (p0.x > revealX) break
                         if (validPoints[j].charging != isCharge) break
-                        val cx = (p0.x + p1.x) / 2f
-                        linePath.cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
-                        fillPath.cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                        segPts.add(p1)
                         j++
                     }
                     val endIdx = (j - 1).coerceAtLeast(i + 1).coerceAtMost(coords.lastIndex)
-                    fillPath.lineTo(coords[endIdx].x, baselineY)
+                    val linePath = Path()
+                    val fillPath = Path()
+                    appendMonotoneCubic(linePath, segPts, moveToFirst = true)
+                    fillPath.moveTo(segPts.first().x, baselineY)
+                    fillPath.lineTo(segPts.first().x, segPts.first().y)
+                    appendMonotoneCubic(fillPath, segPts, moveToFirst = false)
+                    fillPath.lineTo(segPts.last().x, baselineY)
                     fillPath.close()
 
                     drawPath(

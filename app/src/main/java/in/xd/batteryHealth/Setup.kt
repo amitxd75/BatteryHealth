@@ -263,12 +263,9 @@ private fun ShapeConfettiBurst(
 fun SetupFlow(repo: AppRepo, onDone: () -> Unit) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val scope = rememberCoroutineScope()
     var step by rememberSaveable { mutableIntStateOf(repo.prefs.setupStep.coerceIn(0, 4)) }
     var showCapacity by remember { mutableStateOf(false) }
     var showLimit by remember { mutableStateOf(false) }
-    var pickedOrbit by remember { mutableIntStateOf(-1) }
-    var tapCycles by remember { mutableIntStateOf(0) }
     var celebrated by rememberSaveable { mutableStateOf(false) }
     var confettiTick by remember { mutableIntStateOf(0) }
 
@@ -277,18 +274,7 @@ fun SetupFlow(repo: AppRepo, onDone: () -> Unit) {
 
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && repo.prefs.monitor) MonitorJob.startMonitor(context)
-        repo.bump()
-    }
-
-    val orbitItems = remember {
-        listOf(
-            OrbitFeature("Real Health", "Weighted capacity from chip, 100% reads & sessions.", Icons.Rounded.Favorite, PolarShape.Cookie),
-            OrbitFeature("Charge & Drain", "Unified live graph, 3-mode session curves & ETA.", Icons.Rounded.Bolt, PolarShape.Clover),
-            OrbitFeature("Care Score", "14-day charging habits & wear projection to 80%.", Icons.Rounded.Shield, PolarShape.Sunny),
-            OrbitFeature("Overnight Drain", "Auto-detects sleep nights & deep sleep share.", Icons.Rounded.Bedtime, PolarShape.Gem),
-            OrbitFeature("Live Monitor", "Status bar % icon, quiet modes & slider alerts.", Icons.Rounded.Notifications, PolarShape.Cookie4),
-            OrbitFeature("100% Local Data", "Battery stats stay on-device. Internet only checks updates.", Icons.Rounded.Lock, PolarShape.Burst)
-        )
+        repo.notifyPrefs()
     }
 
     fun go(next: Int) {
@@ -298,41 +284,18 @@ fun SetupFlow(repo: AppRepo, onDone: () -> Unit) {
             confettiTick++
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         }
-        pickedOrbit = -1
         step = target
         repo.prefs.setupStep = target
     }
 
-    // Elastic drag + bouncy pop for Step 0 central morphing hero badge
-    val dragX = remember { Animatable(0f) }
-    val dragY = remember { Animatable(0f) }
-    val popScale = remember { Animatable(1f) }
-    fun bounceHero() {
-        scope.launch {
-            popScale.snapTo(0.84f)
-            popScale.animateTo(1f, ExpressiveMotion.spatialBouncy())
-        }
-    }
-
-    // Smooth continuous orbit for Step 0 satellites
-    val orbitInf = rememberInfiniteTransition(label = "setup-orbit")
-    val orbitAngle by orbitInf.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(60_000, easing = LinearEasing)),
-        label = "angle"
-    )
-
     val allPermsOk = notifications && usage && repo.prefs.monitor
     val heroShape = when (step) {
-        0 -> if (pickedOrbit >= 0) orbitItems[pickedOrbit].heroShape else PolarShape.CYCLE[tapCycles % PolarShape.CYCLE.size]
         1 -> if (allPermsOk) PolarShape.Cookie else PolarShape.Gem
         2 -> PolarShape.Cookie4
         3 -> PolarShape.Clover
         else -> PolarShape.Burst
     }
     val heroIcon = when (step) {
-        0 -> if (pickedOrbit >= 0) orbitItems[pickedOrbit].icon else Icons.Rounded.Bolt
         1 -> if (allPermsOk) Icons.Rounded.Check else Icons.Rounded.Shield
         2 -> Icons.Rounded.BatteryChargingFull
         3 -> Icons.Rounded.Terminal
@@ -354,38 +317,18 @@ fun SetupFlow(repo: AppRepo, onDone: () -> Unit) {
         val widthPx = with(density) { maxWidth.toPx() }
         val heightPx = with(density) { maxHeight.toPx() }
         val isWelcome = step == 0
-        val stageH = minOf(maxWidth, 360.dp) * 0.86f
-        val heroSizeDp by animateDpAsState(
-            targetValue = if (isWelcome) 142.dp else 74.dp,
-            animationSpec = ExpressiveMotion.spatialDefault(),
-            label = "setup-hero-sz"
-        )
-        val heroCenterX by animateDpAsState(
-            targetValue = if (isWelcome) maxWidth / 2f else 24.dp + 37.dp,
-            animationSpec = ExpressiveMotion.spatialDefault(),
-            label = "setup-hero-x"
-        )
-        val heroCenterY by animateDpAsState(
-            targetValue = if (isWelcome) stageH / 2f + 12.dp else 56.dp,
-            animationSpec = ExpressiveMotion.spatialDefault(),
-            label = "setup-hero-y"
-        )
-        val satFactor by animateFloatAsState(
-            targetValue = if (isWelcome) 1f else 0f,
-            animationSpec = ExpressiveMotion.spatialDefault(),
-            label = "sat-factor"
-        )
         val panelTopDp by animateDpAsState(
-            targetValue = if (isWelcome) stageH + 10.dp else 112.dp,
+            targetValue = if (isWelcome) 28.dp else 112.dp,
             animationSpec = ExpressiveMotion.spatialDefault(),
             label = "panel-top"
         )
-
+        val heroSizeDp = 74.dp
+        val heroCenterX = 24.dp + 37.dp
+        val heroCenterY = 56.dp
         val heroCxPx = with(density) { heroCenterX.toPx() }
         val heroCyPx = with(density) { heroCenterY.toPx() }
-        val ringPx = with(density) { (stageH / 2f - 28.dp).toPx() }
 
-        // Scrollable step content below the morphing hero
+        // Scrollable step content (Step 0 gets an original live-device welcome showcase!)
         AnimatedContent(
             targetState = step,
             modifier = Modifier
@@ -405,7 +348,7 @@ fun SetupFlow(repo: AppRepo, onDone: () -> Unit) {
                     .padding(horizontal = 24.dp, vertical = 6.dp)
             ) {
                 when (current) {
-                    0 -> WelcomePanel(picked = orbitItems.getOrNull(pickedOrbit))
+                    0 -> WelcomePanel(repo = repo)
                     1 -> PermissionsStep(
                         notifications, usage, repo.prefs.monitor,
                         onEnableNotifications = { if (Build.VERSION.SDK_INT >= 33) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
@@ -425,85 +368,12 @@ fun SetupFlow(repo: AppRepo, onDone: () -> Unit) {
             }
         }
 
-        // Orbiting tappable feature satellites (Welcome step)
-        if (satFactor > 0.01f) {
-            val satSizePx = with(density) { 48.dp.toPx() }
-            orbitItems.forEachIndexed { idx, item ->
-                val active = pickedOrbit == idx
-                val angle = orbitAngle + (idx * 2.0 * PI / orbitItems.size).toFloat()
-                val tx = heroCxPx + cos(angle) * ringPx * satFactor - satSizePx / 2f + dragX.value * 0.16f
-                val ty = heroCyPx + sin(angle) * ringPx * satFactor - satSizePx / 2f + dragY.value * 0.16f
-                Box(
-                    Modifier
-                        .offset { IntOffset(tx.roundToInt(), ty.roundToInt()) }
-                        .graphicsLayer {
-                            scaleX = satFactor * (if (active) 1.12f else 1f)
-                            scaleY = satFactor * (if (active) 1.12f else 1f)
-                            alpha = (satFactor * 1.4f).coerceIn(0f, 1f)
-                        }
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            pickedOrbit = if (active) -1 else idx
-                            bounceHero()
-                        }
-                ) {
-                    ExpressiveShapeBadge(
-                        shape = if (active) PolarShape.Sunny else PolarShape.Circle,
-                        bgColor = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        fgColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        size = 48.dp,
-                        icon = item.icon,
-                        iconFraction = 0.5f
-                    )
-                }
-            }
-        }
-
-        // Draggable, tappable central hero shape that morphs into the step header badge!
-        val heroPx = with(density) { heroSizeDp.toPx() }
-        Box(
-            Modifier
-                .offset {
-                    IntOffset(
-                        (heroCxPx - heroPx / 2f + if (isWelcome) dragX.value * 0.42f else 0f).roundToInt(),
-                        (heroCyPx - heroPx / 2f + if (isWelcome) dragY.value * 0.42f else 0f).roundToInt()
-                    )
-                }
-                .graphicsLayer {
-                    scaleX = popScale.value
-                    scaleY = popScale.value
-                }
-                .pointerInput(isWelcome) {
-                    if (!isWelcome) return@pointerInput
-                    detectTapGestures {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        pickedOrbit = -1
-                        tapCycles++
-                        bounceHero()
-                    }
-                }
-                .pointerInput(isWelcome) {
-                    if (!isWelcome) return@pointerInput
-                    detectDragGestures(
-                        onDragEnd = {
-                            scope.launch { dragX.animateTo(0f, ExpressiveMotion.spatialBouncy()) }
-                            scope.launch { dragY.animateTo(0f, ExpressiveMotion.spatialBouncy()) }
-                        },
-                        onDragCancel = {
-                            scope.launch { dragX.animateTo(0f, ExpressiveMotion.spatialBouncy()) }
-                            scope.launch { dragY.animateTo(0f, ExpressiveMotion.spatialBouncy()) }
-                        }
-                    ) { change, amt ->
-                        change.consume()
-                        scope.launch {
-                            dragX.snapTo(dragX.value + amt.x)
-                            dragY.snapTo(dragY.value + amt.y)
-                        }
-                    }
-                }
+        // Step header badge for steps 1–4 (Welcome step 0 uses its own original layout!)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = !isWelcome,
+            enter = fadeIn(ExpressiveMotion.effectsTween(220)) + scaleIn(ExpressiveMotion.spatialDefault(), initialScale = 0.72f),
+            exit = fadeOut(ExpressiveMotion.effectsTween(120)) + scaleOut(targetScale = 0.75f),
+            modifier = Modifier.offset(x = 24.dp, y = 56.dp - heroSizeDp / 2f)
         ) {
             ExpressiveShapeBadge(
                 shape = heroShape,
@@ -572,61 +442,138 @@ fun SetupFlow(repo: AppRepo, onDone: () -> Unit) {
     }
 
     if (showCapacity) {
-        NumberDialog("Original capacity", "Box capacity", if (repo.prefs.designMah > 0) repo.prefs.designMah.toString() else "", "mAh", "e.g. 5000", onConfirm = { v ->
-            repo.prefs.designMah = v; repo.bump()
-        }, onDismiss = { showCapacity = false })
+        NumberDialog(
+            title = "Original capacity",
+            label = "Rated capacity",
+            initial = if (repo.prefs.designMah > 0) repo.prefs.designMah.toString() else "",
+            suffix = "mAh",
+            helper = "Enter the battery capacity from your phone's spec sheet.",
+            minValue = 500,
+            maxValue = 30000,
+            icon = Icons.Rounded.Memory,
+            presets = listOf(4500, 5000, 5500, 6000),
+            presetFormat = { "${it / 1000.0}k".replace(".0k", "k") },
+            onConfirm = { v -> repo.prefs.designMah = v; repo.recompute() },
+            onDismiss = { showCapacity = false }
+        )
     }
     if (showLimit) {
         val opts = listOf("No limit", "70%", "75%", "80%", "85%", "90%", "95%")
         val vals = listOf(0, 70, 75, 80, 85, 90, 95)
-        ChoiceDialog("Charge limit", opts, vals.indexOf(repo.prefs.chargeLimit).coerceAtLeast(0), { repo.prefs.chargeLimit = vals[it]; repo.bump() }, { showLimit = false })
+        ChoiceDialog("Charge limit", opts, vals.indexOf(repo.prefs.chargeLimit).coerceAtLeast(0), { repo.prefs.chargeLimit = vals[it]; repo.notifyPrefs() }, { showLimit = false })
     }
 }
 
 @Composable
-private fun WelcomePanel(picked: OrbitFeature?) {
-    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            "Battery Health",
-            style = MaterialTheme.typography.headlineLarge.copy(fontFamily = GoogleSansDisplay, fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center
+private fun WelcomePanel(repo: AppRepo) {
+    val s = repo.snapshot
+    val sem = batteryColors
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.Start) {
+        Spacer(Modifier.height(4.dp))
+        // Kicker badge
+        Pill(
+            text = "ON-DEVICE TELEMETRY",
+            container = MaterialTheme.colorScheme.primaryContainer,
+            content = MaterialTheme.colorScheme.onPrimaryContainer,
+            icon = Icons.Rounded.Bolt
         )
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
         Text(
-            "Measured honestly from your hardware.\nZero guesswork, local-first.",
+            "Know your\nbattery for real.",
+            style = MaterialTheme.typography.displayMedium.copy(
+                fontFamily = GoogleSansDisplay,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 46.sp
+            ),
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Real capacity from Android's fuel gauge, smooth charge curves, and zero ads — measured honestly on your phone.",
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Spacer(Modifier.height(20.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(28.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .padding(horizontal = 20.dp, vertical = 18.dp),
-            contentAlignment = Alignment.Center
+
+        Spacer(Modifier.height(16.dp))
+
+        // Original live hardware snapshot preview card
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
         ) {
-            AnimatedContent(
-                targetState = picked,
-                transitionSpec = {
-                    (fadeIn(ExpressiveMotion.effectsTween(200)) + scaleIn(initialScale = 0.94f))
-                        .togetherWith(fadeOut(ExpressiveMotion.effectsTween(120)) + scaleOut(targetScale = 0.96f))
-                },
-                label = "orbit-hint"
-            ) { feature ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (feature != null) {
-                        Text(feature.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
-                        Spacer(Modifier.height(4.dp))
-                        Text(feature.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                    } else {
-                        Text("Tap or drag the badge above", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                        Spacer(Modifier.height(2.dp))
-                        Text("Tap any orbiting shape to see what it does.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
-                    }
+            Column(Modifier.padding(18.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "LIVE SNAPSHOT",
+                        style = MaterialTheme.typography.labelMedium,
+                        letterSpacing = 1.2.sp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                        modifier = Modifier.weight(1f)
+                    )
+                    Pill(
+                        text = if (s.charging) "Charging" else s.statusLabel,
+                        container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
+                        content = MaterialTheme.colorScheme.onPrimaryContainer,
+                        leadingDot = if (s.charging) sem.charging else sem.discharging,
+                        dotActive = s.charging
+                    )
                 }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        s.level?.let { "$it%" } ?: "—",
+                        style = MaterialTheme.typography.displayMedium.copy(fontFamily = GoogleSansDisplay, fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        listOfNotNull(
+                            s.tempC?.let { Calc.fmtTemp(it) },
+                            s.voltageMv?.let { "${Calc.fmtNumber(it / 1000.0, 2)} V" }
+                        ).joinToString(" · "),
+                        style = MaterialTheme.typography.bodyMedium.tabular(),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+                BatteryHealthMeter(
+                    healthPct = s.level?.toFloat(),
+                    liveLevelPct = s.level,
+                    charging = s.charging && !s.full,
+                    watts = s.powerW?.takeIf { s.charging && !s.full && it > 0.05 },
+                    accentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
+                    chargingAccent = sem.charging
+                )
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // 3 calm feature pillars
+        GroupedContainer(3) { i, shape ->
+            when (i) {
+                0 -> GroupedActionTile(
+                    "Weighted health math", shape,
+                    subtitle = "Combines chip data, 100% reads & sessions",
+                    icon = Icons.Rounded.Favorite,
+                    showChevron = false
+                )
+                1 -> GroupedActionTile(
+                    "Live usage & 3-mode charts", shape,
+                    subtitle = "Smooth power, level & temperature curves",
+                    icon = Icons.Rounded.Bolt,
+                    showChevron = false
+                )
+                else -> GroupedActionTile(
+                    "Local-first & private", shape,
+                    subtitle = "Stats stay on-device; internet only checks updates",
+                    icon = Icons.Rounded.Lock,
+                    showChevron = false
+                )
             }
         }
     }

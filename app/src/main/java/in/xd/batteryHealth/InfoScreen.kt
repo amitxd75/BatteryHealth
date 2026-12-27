@@ -1,6 +1,7 @@
 package `in`.xd.batteryHealth
 
 import android.os.Build
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,7 +37,8 @@ import kotlin.math.max
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InfoScreen(repo: AppRepo, open: (String) -> Unit) {
+fun InfoScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState = rememberScrollState()) {
+    repo.uiVersion
     val s = repo.snapshot
     val prefs = repo.prefs
     val sem = batteryColors
@@ -56,7 +58,7 @@ fun InfoScreen(repo: AppRepo, open: (String) -> Unit) {
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = Spacing.md)
             .padding(bottom = Spacing.bottomBarClearance)
             .navigationBarsPadding()

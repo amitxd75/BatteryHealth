@@ -16,7 +16,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -98,8 +100,11 @@ fun UsageScreen(
     repo: AppRepo,
     segment: Int,
     onSegment: (Int) -> Unit,
-    open: (String) -> Unit
+    open: (String) -> Unit,
+    scrollState: ScrollState = rememberScrollState()
 ) {
+    repo.uiVersion
+    repo.prefsVersion
     val context = LocalContext.current
     val s = repo.snapshot
     val prefs = repo.prefs
@@ -128,7 +133,7 @@ fun UsageScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = Spacing.md)
             .padding(bottom = Spacing.bottomBarClearance)
             .navigationBarsPadding()
@@ -743,13 +748,13 @@ private fun ChargeFocusSection(repo: AppRepo, open: (String) -> Unit) {
             index = 0,
             count = 2,
             checked = prefs.chargeAlert,
-            onCheckedChange = { prefs.chargeAlert = it; prefs.setFlag("charge_fired", false); repo.bump() },
+            onCheckedChange = { prefs.chargeAlert = it; prefs.setFlag("charge_fired", false); repo.notifyPrefs() },
             sliderLabel = "Alert level",
             value = prefs.chargeAlertLevel.coerceIn(50, 100),
             range = 50..100,
             presets = listOf(60, 80, 90, 100),
             format = { "$it%" },
-            onValueChange = { v -> prefs.chargeAlertLevel = v; prefs.setFlag("charge_fired", false); repo.bump() },
+            onValueChange = { v -> prefs.chargeAlertLevel = v; prefs.setFlag("charge_fired", false); repo.notifyPrefs() },
             icon = Icons.Rounded.Bolt,
             iconBg = sem.healthyContainer,
             iconTint = sem.onHealthyContainer,
@@ -762,13 +767,13 @@ private fun ChargeFocusSection(repo: AppRepo, open: (String) -> Unit) {
             index = 1,
             count = 2,
             checked = prefs.tempAlert,
-            onCheckedChange = { prefs.tempAlert = it; prefs.setFlag("temp_fired", false); repo.bump() },
+            onCheckedChange = { prefs.tempAlert = it; prefs.setFlag("temp_fired", false); repo.notifyPrefs() },
             sliderLabel = "Heat threshold",
             value = prefs.tempAlertC.coerceIn(35, 50),
             range = 35..50,
             presets = listOf(38, 40, 42, 45),
             format = { "$it°C" },
-            onValueChange = { v -> prefs.tempAlertC = v; prefs.setFlag("temp_fired", false); repo.bump() },
+            onValueChange = { v -> prefs.tempAlertC = v; prefs.setFlag("temp_fired", false); repo.notifyPrefs() },
             icon = Icons.Rounded.Thermostat,
             iconBg = sem.cautionContainer,
             iconTint = sem.onCautionContainer,
