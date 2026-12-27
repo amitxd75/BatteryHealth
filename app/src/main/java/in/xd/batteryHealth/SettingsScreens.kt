@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.Feedback
 import androidx.compose.material.icons.rounded.Info
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.Terminal
@@ -114,43 +116,85 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollSta
         PageHeader(title = "Settings", kicker = "On-device · local-first")
         Spacer(Modifier.height(8.dp))
 
-        // Live Monitor Status Hero Strip
-        AppCard(
+        // Redesigned Monitor Status Hero Banner
+        val usageOk = remember(repo.uiVersion) { UsageReader.hasAccess(context) }
+        val notifStyle = when (prefs.hideNotif) { 1 -> "Quiet"; 2 -> "Hidden"; else -> "Live" }
+        AppHero(
             modifier = Modifier.staggeredEnter(0),
-            color = if (prefs.monitor) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+            container = if (prefs.monitor) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = if (prefs.monitor) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-            onClick = { open("settings_monitor") },
-            padding = PaddingValues(16.dp)
+            accentGlow = if (prefs.monitor) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.08f) else Color.Transparent,
+            onClick = { open("settings_monitor") }
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                RoundIcon(
-                    Icons.Rounded.MonitorHeart,
-                    tint = if (prefs.monitor) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    bg = if (prefs.monitor) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f) else MaterialTheme.colorScheme.surfaceContainerHighest
+            val ink = if (prefs.monitor) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+            val subInk = if (prefs.monitor) ink.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (prefs.monitor) {
+                    PulseDot(ink, active = true, size = 7.dp)
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(
+                    "BACKGROUND MONITOR",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = subInk,
+                    letterSpacing = 1.0.sp,
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.width(12.dp))
+                Pill(
+                    text = if (prefs.monitor) "Active" else "Paused",
+                    container = ink.copy(alpha = if (prefs.monitor) 0.14f else 0.10f),
+                    content = ink
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(ink.copy(alpha = 0.12f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Rounded.MonitorHeart, contentDescription = null, tint = ink, modifier = Modifier.size(24.dp))
+                }
+                Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         if (prefs.monitor) "Monitor active" else "Monitor paused",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
+                        style = MaterialTheme.typography.titleLarge.copy(fontFamily = GoogleSansDisplay),
+                        fontWeight = FontWeight.Bold,
+                        color = ink
                     )
                     Text(
-                        "${Build.MANUFACTURER} ${Build.MODEL} · Health ${repo.health.healthPct?.let { "${it.roundToInt()}%" } ?: "—"}",
+                        if (prefs.monitor) "${Build.MODEL} · ${repo.health.healthPct?.let { "${it.roundToInt()}% health" } ?: "${s.level ?: "—"}% now"}"
+                        else "Tap to enable logging, overnight & alerts",
                         style = MaterialTheme.typography.bodySmall,
-                        color = (if (prefs.monitor) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.8f),
+                        color = subInk,
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }
-                Spacer(Modifier.width(10.dp))
-                Pill(
-                    text = if (prefs.monitor) "Live" else "Off",
-                    container = if (prefs.monitor) sem.healthy.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    content = if (prefs.monitor) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    leadingDot = if (prefs.monitor) sem.healthy else null,
-                    dotActive = prefs.monitor
-                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ink.copy(alpha = 0.09f))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text("Notification · $notifStyle", style = MaterialTheme.typography.labelSmall, color = ink, maxLines = 1)
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ink.copy(alpha = 0.09f))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text("Usage access · ${if (usageOk) "On" else "Off"}", style = MaterialTheme.typography.labelSmall, color = ink, maxLines = 1)
+                }
             }
         }
 
@@ -491,12 +535,12 @@ fun MonitoringHubScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Uni
         SectionLabel("Overnight Drain")
         GroupedContainer(3) { i, shape ->
             when (i) {
-                0 -> GroupedToggleTile("Auto-detect nights", shape, prefs.nightAuto, { prefs.nightAuto = it; if (!it) prefs.nightCand = null; repo.notifyPrefs() }, subtitle = "Optional · 3+ h screen off (00:00–05:59)", icon = Icons.Rounded.Bedtime)
+                0 -> GroupedActionTile("Overnight detection", shape, subtitle = "Always on · logs 3+ h sleep overlapping night (e.g. 9 PM → 10 AM)", value = "Always on", valueColor = MaterialTheme.colorScheme.primary, icon = Icons.Rounded.Bedtime, showChevron = false)
                 1 -> GroupedToggleTile("Morning summary", shape, prefs.nightNotify, { prefs.nightNotify = it; repo.notifyPrefs() }, subtitle = "Notify drain rate on wake", icon = Icons.Rounded.Notifications)
                 else -> GroupedActionTile("Overnight details", shape, subtitle = "Chart, history & manual test", icon = Icons.Rounded.Bedtime, onClick = { open("overnight") })
             }
         }
-        HelpCard("Health, charging, and usage tracking work even if Auto-detect nights is off.")
+        HelpCard("Overnight drain tracking is mandatory while Battery Monitor runs so sleep sessions and morning notifications are never missed.")
     }
 
     if (showHideNotif) {
@@ -695,11 +739,11 @@ fun DiagnosticsScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit)
 
     SubScreen(title = "Diagnostics", subtitle = "${Build.MODEL} · Android ${Build.VERSION.RELEASE}", onBack = onBack) {
         Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PrimaryButton("Share file", modifier = Modifier.weight(1f), onClick = {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            PrimaryButton("Share file", icon = Icons.Rounded.Share, modifier = Modifier.weight(1f), onClick = {
                 runCatching { Sharing.shareFile(context, repo.writeDiagnosticsFile(), "text/plain", "Diagnostics") }
             })
-            TonalButton("Copy", modifier = Modifier.weight(1f), onClick = {
+            TonalButton("Copy", icon = Icons.Rounded.ContentCopy, modifier = Modifier.weight(1f), onClick = {
                 Sharing.copy(context, "diagnostics", text); repo.showNotice("Copied")
             })
         }
@@ -726,39 +770,15 @@ fun AboutScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     val currentVer = remember { AppUpdater.currentVersion(context) }
     val currentCode = remember { AppUpdater.currentVersionCode(context) }
-    var updateState by remember { mutableStateOf<UpdateState>(UpdateState.Idle) }
-    var showNotes by remember { mutableStateOf<ReleaseInfo?>(null) }
+    val updateState = AppUpdater.updateState
 
     fun triggerUpdateAction() {
-        when (val st = updateState) {
-            is UpdateState.Checking, is UpdateState.Downloading -> Unit
-            is UpdateState.Available -> {
-                val info = st.info
-                updateState = UpdateState.Downloading(info, 0f)
-                scope.launch {
-                    val res = AppUpdater.downloadApk(context, info) { p ->
-                        updateState = UpdateState.Downloading(info, p)
-                    }
-                    res.onSuccess { file ->
-                        updateState = UpdateState.Ready(info, file)
-                        val launched = AppUpdater.installApk(context, file)
-                        if (!launched) repo.showNotice("Allow installing updates, then tap again.")
-                    }.onFailure { err ->
-                        updateState = UpdateState.Error(err.localizedMessage ?: "Download failed.")
-                    }
-                }
-            }
-            is UpdateState.Ready -> {
-                val launched = AppUpdater.installApk(context, st.file)
-                if (!launched) repo.showNotice("Allow installing updates, then tap again.")
+        when (updateState) {
+            is UpdateState.Available, is UpdateState.Ready -> {
+                AppUpdater.showSheet = true
             }
             else -> {
-                updateState = UpdateState.Checking
-                scope.launch {
-                    val result = AppUpdater.checkForUpdate(context)
-                    updateState = result
-                    if (result is UpdateState.Available) showNotes = result.info
-                }
+                AppUpdater.triggerAction(context, repo, scope, openSheetOnAvailable = true)
             }
         }
     }
@@ -808,25 +828,28 @@ fun AboutScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
             UpdateState.Idle -> "Tap to check GitHub releases"
             UpdateState.Checking -> "Checking GitHub…"
             is UpdateState.UpToDate -> "You're up to date (v${st.currentVersion})"
-            is UpdateState.Available -> "${st.info.tag} available · tap to download"
+            is UpdateState.Available -> "${st.info.tag} available · tap to view changelog"
             is UpdateState.Downloading -> "Downloading ${st.info.tag} · ${(st.progress * 100).roundToInt()}%"
             is UpdateState.Ready -> "Ready to install ${st.info.tag} · tap to install"
+            is UpdateState.Installing -> "Installing ${st.info.tag}…"
             is UpdateState.Error -> "${st.message} · tap to retry"
         }
         val updateValue = when (updateState) {
             UpdateState.Idle -> "Check"
             UpdateState.Checking -> "…"
             is UpdateState.UpToDate -> "Latest"
-            is UpdateState.Available -> "Get"
+            is UpdateState.Available -> "View"
             is UpdateState.Downloading -> null
             is UpdateState.Ready -> "Install"
+            is UpdateState.Installing -> null
             is UpdateState.Error -> "Retry"
         }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val isDownloading = updateState is UpdateState.Downloading
+            val isInstalling = updateState is UpdateState.Installing
             GroupedActionTile(
                 "Updates",
-                shape = groupedItemShape(0, 4, openBottom = isDownloading),
+                shape = groupedItemShape(0, 3, openBottom = isDownloading || isInstalling),
                 subtitle = updateSubtitle,
                 value = updateValue,
                 valueColor = if (updateState is UpdateState.Available || updateState is UpdateState.Ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -835,45 +858,46 @@ fun AboutScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
                 iconTint = if (updateState is UpdateState.Available || updateState is UpdateState.Ready) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                 onClick = ::triggerUpdateAction
             )
-            androidx.compose.animation.AnimatedVisibility(visible = isDownloading) {
-                val p = (updateState as? UpdateState.Downloading)?.progress ?: 0f
+            androidx.compose.animation.AnimatedVisibility(visible = isDownloading || isInstalling) {
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .clip(groupedItemShape(0, 4, openTop = true))
+                        .clip(groupedItemShape(0, 3, openTop = true))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
                 ) {
-                    LinearWavyProgressIndicator(
-                        progress = { p },
-                        modifier = Modifier.fillMaxWidth().height(10.dp),
-                        color = MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.secondaryContainer,
-                        amplitude = { 0.85f },
-                        wavelength = 28.dp
-                    )
+                    if (isDownloading) {
+                        val p = (updateState as? UpdateState.Downloading)?.progress ?: 0f
+                        LinearWavyProgressIndicator(
+                            progress = { p },
+                            modifier = Modifier.fillMaxWidth().height(10.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.secondaryContainer,
+                            amplitude = { 0.85f },
+                            wavelength = 28.dp
+                        )
+                    } else {
+                        LinearWavyProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().height(10.dp),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.secondaryContainer
+                        )
+                    }
                 }
             }
             GroupedActionTile(
                 "Source code",
-                shape = groupedItemShape(1, 4),
+                shape = groupedItemShape(1, 3),
                 subtitle = "github.com/naveenxd/BatteryHealth",
                 icon = Icons.Rounded.Code,
                 onClick = { Sharing.openUrl(context, "https://github.com/naveenxd/BatteryHealth") }
             )
             GroupedActionTile(
                 "Releases",
-                shape = groupedItemShape(2, 4),
+                shape = groupedItemShape(2, 3),
                 subtitle = "Open GitHub releases page",
                 icon = Icons.Rounded.NewReleases,
                 onClick = { Sharing.openUrl(context, "https://github.com/naveenxd/BatteryHealth/releases") }
-            )
-            GroupedActionTile(
-                "Run setup again",
-                shape = groupedItemShape(3, 4),
-                subtitle = "Replay interactive welcome flow",
-                icon = Icons.Rounded.PlayCircle,
-                onClick = { repo.prefs.setupDone = false; repo.prefs.setupStep = 0; repo.notifyPrefs() }
             )
         }
 
@@ -940,29 +964,6 @@ fun AboutScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 6.dp)
-        )
-    }
-
-    showNotes?.let { info ->
-        AlertDialog(
-            onDismissRequest = { showNotes = null },
-            shape = RoundedCornerShape(32.dp),
-            title = { Text("Update available · ${info.tag}") },
-            text = {
-                Text(
-                    info.notes.ifBlank { "A new version of Battery Health is available on GitHub Releases." }.take(1200),
-                    style = MaterialTheme.typography.bodySmall
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showNotes = null
-                    triggerUpdateAction()
-                }) { Text("Download") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showNotes = null }) { Text("Later") }
-            }
         )
     }
 }

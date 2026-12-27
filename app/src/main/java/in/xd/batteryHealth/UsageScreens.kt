@@ -370,10 +370,10 @@ private fun LiveMergedSection(
     GroupedContainer(5) { i, shape ->
         when (i) {
             0 -> GroupedActionTile("Top Battery Use", shape, subtitle = stats?.let { "${it.apps.size} apps · ${it.source}" } ?: "Needs Advanced Mode", icon = Icons.Rounded.Apps, onClick = { open("battery_use") })
-            1 -> GroupedActionTile("Charge History", shape, subtitle = "${repo.sessions.size} saved charge sessions", icon = Icons.Rounded.Bolt, iconBg = sem.healthyContainer, iconTint = sem.onHealthyContainer, onClick = { open("charge_history") })
+            1 -> GroupedActionTile("Charge History", shape, subtitle = "${repo.sessions.size} saved charge sessions", icon = Icons.Rounded.Bolt, onClick = { open("charge_history") })
             2 -> GroupedActionTile("Discharge History", shape, subtitle = "${repo.discharges.size} saved discharges", icon = Icons.Rounded.History, onClick = { open("use_history") })
             3 -> GroupedActionTile("Screen-On From 100%", shape, subtitle = "Compare full discharges", icon = Icons.Rounded.BatteryChargingFull, onClick = { open("screen_history") })
-            else -> GroupedActionTile("Overnight Drain", shape, subtitle = "Auto nights & manual test", icon = Icons.Rounded.Bedtime, iconBg = MaterialTheme.colorScheme.tertiaryContainer, iconTint = MaterialTheme.colorScheme.onTertiaryContainer, onClick = { open("overnight") })
+            else -> GroupedActionTile("Overnight Drain", shape, subtitle = "Always on · sleep nights & test", icon = Icons.Rounded.Bedtime, onClick = { open("overnight") })
         }
     }
 
@@ -433,27 +433,47 @@ private fun LiveChargingHero(repo: AppRepo, onClick: (() -> Unit)? = null) {
     val sem = batteryColors
     val session = repo.activeSession
     val fullNow = s.full
-    val eta = if (!fullNow && s.charging) Calc.chargeEtaMs(s, session, 100, recentSessions = repo.sessions) else null
+    val chargingNow = s.charging && !fullNow
+    val pluggedIdle = s.plugged && !s.charging && !fullNow
+    val isActiveGreen = chargingNow || fullNow
+    val eta = if (chargingNow) Calc.chargeEtaMs(s, session, 100, recentSessions = repo.sessions) else null
     val target = prefs.chargeAlertLevel
-    val targetEta = if (!fullNow && s.charging && prefs.chargeAlert && (s.level ?: 0) < target) Calc.chargeEtaMs(s, session, target, recentSessions = repo.sessions) else null
+    val targetEta = if (chargingNow && prefs.chargeAlert && (s.level ?: 0) < target) Calc.chargeEtaMs(s, session, target, recentSessions = repo.sessions) else null
+    val lastCharge = repo.sessions.maxByOrNull { it.end }
+
+    val containerColor = if (isActiveGreen) sem.healthyContainer else MaterialTheme.colorScheme.surfaceContainerHigh
+    val ink = if (isActiveGreen) sem.onHealthyContainer else MaterialTheme.colorScheme.onSurface
+    val subInk = if (isActiveGreen) sem.onHealthyContainer.copy(alpha = 0.84f) else MaterialTheme.colorScheme.onSurfaceVariant
 
     AppHero(
-        container = sem.healthyContainer,
-        contentColor = sem.onHealthyContainer,
+        container = containerColor,
+        contentColor = ink,
+        accentGlow = if (isActiveGreen) ink.copy(alpha = 0.08f) else Color.Transparent,
         onClick = onClick
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PulseDot(sem.charging, active = !fullNow)
-            Spacer(Modifier.width(5.dp))
+            if (chargingNow) {
+                PulseDot(sem.charging, active = true)
+                Spacer(Modifier.width(5.dp))
+            }
             Text(
-                if (fullNow) "FULL · ${s.plugLabel.uppercase()}" else "CHARGING · ${s.plugLabel.uppercase()}",
+                when {
+                    fullNow -> "FULL · ${s.plugLabel.uppercase()}"
+                    chargingNow -> "CHARGING · ${s.plugLabel.uppercase()}"
+                    pluggedIdle -> "CONNECTED · ${s.plugLabel.uppercase()}"
+                    else -> "NOT CHARGING · ON BATTERY"
+                },
                 style = MaterialTheme.typography.labelMedium,
-                color = sem.onHealthyContainer.copy(alpha = 0.78f),
-                letterSpacing = 1.1.sp,
+                color = subInk,
+                letterSpacing = 1.0.sp,
                 modifier = Modifier.weight(1f)
             )
-            s.powerW?.takeIf { !fullNow && it > 0.0 }?.let { w ->
-                Pill(Calc.chargingSpeedLabel(w), sem.onHealthyContainer.copy(alpha = 0.14f), sem.onHealthyContainer)
+            if (chargingNow) {
+                s.powerW?.takeIf { it > 0.0 }?.let { w ->
+                    Pill(Calc.chargingSpeedLabel(w), ink.copy(alpha = 0.14f), ink)
+                }
+            } else if (!s.plugged) {
+                Pill("Unplugged", ink.copy(alpha = 0.10f), ink)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -462,59 +482,68 @@ private fun LiveChargingHero(repo: AppRepo, onClick: (() -> Unit)? = null) {
                 RollingText(
                     text = when {
                         fullNow -> "Full"
-                        s.powerW != null -> "${Calc.fmtNumber(s.powerW!!)} W"
-                        else -> "Charging"
+                        chargingNow && s.powerW != null -> "${Calc.fmtNumber(s.powerW!!)} W"
+                        chargingNow -> "Charging"
+                        pluggedIdle -> s.statusLabel
+                        else -> "On battery"
                     },
-                    style = MaterialTheme.typography.displayMedium,
-                    color = sem.onHealthyContainer,
+                    style = if (isActiveGreen) MaterialTheme.typography.displayMedium else MaterialTheme.typography.headlineLarge.copy(fontFamily = GoogleSansDisplay),
+                    color = ink,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
                     when {
                         fullNow -> "Unplug when ready"
-                        eta != null -> "Full in ${Calc.fmtDurationCompact(eta)} · ${Calc.fmtTime(s.ts + eta)}"
-                        else -> "Calculating full-charge ETA…"
+                        chargingNow && eta != null -> "Full in ${Calc.fmtDurationCompact(eta)} · ${Calc.fmtTime(s.ts + eta)}"
+                        chargingNow -> "Calculating full-charge ETA…"
+                        pluggedIdle -> "Connected to ${s.plugLabel} · not charging"
+                        lastCharge != null -> "Last charge ${Calc.fmtRelativeDayTime(lastCharge.end)} · ${lastCharge.startLevel}%→${lastCharge.endLevel}%"
+                        else -> "Plug in to track charging speed & ETA"
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = sem.onHealthyContainer.copy(alpha = 0.82f)
+                    color = subInk
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
                 RollingText(
                     "${s.level ?: "—"}%",
                     style = MaterialTheme.typography.headlineLarge.copy(fontFamily = GoogleSansDisplay),
-                    color = sem.onHealthyContainer,
+                    color = ink,
                     fontWeight = FontWeight.Bold
                 )
                 if (targetEta != null) {
-                    Text("$target% in ${Calc.fmtDurationCompact(targetEta)}", style = MaterialTheme.typography.labelSmall, color = sem.onHealthyContainer.copy(alpha = 0.75f))
+                    Text("$target% in ${Calc.fmtDurationCompact(targetEta)}", style = MaterialTheme.typography.labelSmall, color = subInk)
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
-        if (fullNow) {
-            LinearProgressIndicator(
-                progress = { 1f },
-                modifier = Modifier.fillMaxWidth().height(9.dp).clip(PillShape),
-                color = sem.onHealthyContainer,
-                trackColor = sem.onHealthyContainer.copy(alpha = 0.16f),
-                strokeCap = StrokeCap.Round
-            )
-        } else {
+        if (chargingNow) {
             LinearWavyProgressIndicator(
                 progress = { ((s.level ?: 0) / 100f).coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().height(12.dp),
-                color = sem.onHealthyContainer,
-                trackColor = sem.onHealthyContainer.copy(alpha = 0.18f),
+                color = ink,
+                trackColor = ink.copy(alpha = 0.18f),
                 amplitude = { 0.85f },
                 wavelength = 32.dp
+            )
+        } else {
+            LinearProgressIndicator(
+                progress = { ((if (fullNow) 100 else (s.level ?: 0)) / 100f).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(9.dp).clip(PillShape),
+                color = if (isActiveGreen) ink else MaterialTheme.colorScheme.primary,
+                trackColor = ink.copy(alpha = 0.14f),
+                strokeCap = StrokeCap.Round
             )
         }
         Spacer(Modifier.height(12.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HeroStatChip("Current", s.currentMa?.let { "${Calc.fmtNumber(abs(it), 0)} mA" } ?: "—", sem.onHealthyContainer, Modifier.weight(1f))
-            HeroStatChip("Voltage", s.voltageMv?.let { "${Calc.fmtNumber(it / 1000.0, 2)} V" } ?: "—", sem.onHealthyContainer, Modifier.weight(1f))
-            HeroStatChip("Temp", s.tempC?.let { "${Calc.fmtNumber(it)}°C" } ?: "—", sem.onHealthyContainer, Modifier.weight(1f))
+            if (!s.plugged) {
+                HeroStatChip("Power out", s.powerW?.let { "${Calc.fmtNumber(it)} W" } ?: "—", ink, Modifier.weight(1f))
+            } else {
+                HeroStatChip("Current", s.currentMa?.let { "${Calc.fmtNumber(abs(it), 0)} mA" } ?: "—", ink, Modifier.weight(1f))
+            }
+            HeroStatChip("Voltage", s.voltageMv?.let { "${Calc.fmtNumber(it / 1000.0, 2)} V" } ?: "—", ink, Modifier.weight(1f))
+            HeroStatChip("Temp", s.tempC?.let { "${Calc.fmtNumber(it)}°C" } ?: "—", ink, Modifier.weight(1f))
         }
     }
 }
@@ -534,44 +563,53 @@ private fun LiveDischargingHero(
 ) {
     val sem = batteryColors
     val totalParts = (screenOn + offAwake + deep).coerceAtLeast(1L).toFloat()
+    val container = MaterialTheme.colorScheme.surfaceContainerHigh
+    val ink = MaterialTheme.colorScheme.onSurface
+    val subInk = MaterialTheme.colorScheme.onSurfaceVariant
     AppHero(
-        container = MaterialTheme.colorScheme.secondaryContainer,
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        container = container,
+        contentColor = ink,
+        accentGlow = Color.Transparent,
+        ambientCookie = false,
         onClick = onClick
     ) {
         if (rec == null) {
-            Text("ON BATTERY", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f), letterSpacing = 1.1.sp)
+            Text("ON BATTERY", style = MaterialTheme.typography.labelMedium, color = subInk, letterSpacing = 1.1.sp)
             Spacer(Modifier.height(4.dp))
-            RollingText(level?.let { "$it%" } ?: "—", style = MaterialTheme.typography.displayMedium, color = MaterialTheme.colorScheme.onSecondaryContainer)
+            RollingText(level?.let { "$it%" } ?: "—", style = MaterialTheme.typography.displayMedium, color = ink)
             Text(
                 if (monitorOn) "Unplug to start tracking screen-on & deep sleep."
                 else "Turn on Monitor in Settings to track screen-on & deep sleep.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                color = subInk
             )
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (rec.end > 0L) "LAST DISCHARGE" else "SCREEN ON SINCE UNPLUG",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f),
-                    letterSpacing = 1.1.sp,
+                    color = subInk,
+                    letterSpacing = 1.0.sp,
                     modifier = Modifier.weight(1f)
                 )
-                Pill("${drop}% used", MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.12f), MaterialTheme.colorScheme.onSecondaryContainer)
+                Pill(
+                    "${drop}% used",
+                    container = MaterialTheme.colorScheme.primaryContainer,
+                    content = MaterialTheme.colorScheme.onPrimaryContainer
+                )
             }
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.Bottom) {
                 RollingText(
                     Calc.fmtDurationCompact(screenOn),
                     style = MaterialTheme.typography.displayMedium,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    color = ink,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
                 Column(horizontalAlignment = Alignment.End) {
-                    Text("${((screenOn / totalParts) * 100).roundToInt()}%", style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GoogleSansDisplay), color = MaterialTheme.colorScheme.onSecondaryContainer, fontWeight = FontWeight.Bold)
-                    Text("of ${Calc.fmtDurationCompact(totalMs)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f))
+                    Text("${((screenOn / totalParts) * 100).roundToInt()}%", style = MaterialTheme.typography.headlineSmall.copy(fontFamily = GoogleSansDisplay), color = ink, fontWeight = FontWeight.Bold)
+                    Text("of ${Calc.fmtDurationCompact(totalMs)}", style = MaterialTheme.typography.labelSmall, color = subInk)
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -596,9 +634,9 @@ private fun LiveDischargingHero(
 @Composable
 private fun HeroStatChip(label: String, value: String, ink: Color, modifier: Modifier = Modifier) {
     Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(ink.copy(alpha = 0.10f)).padding(horizontal = 10.dp, vertical = 8.dp)
+        modifier.clip(RoundedCornerShape(16.dp)).background(ink.copy(alpha = 0.09f)).padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = 0.68f), maxLines = 1)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = ink.copy(alpha = 0.78f), maxLines = 1)
         Text(value, style = MaterialTheme.typography.labelLarge.tabular(), color = ink, fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
@@ -609,8 +647,8 @@ private fun SplitLegend(label: String, value: String, color: Color, modifier: Mo
         Box(Modifier.size(8.dp).clip(CircleShape).background(color))
         Spacer(Modifier.width(5.dp))
         Column {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.7f), maxLines = 1)
-            Text(value, style = MaterialTheme.typography.labelMedium.tabular(), color = MaterialTheme.colorScheme.onSecondaryContainer, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text(value, style = MaterialTheme.typography.labelMedium.tabular(), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, maxLines = 1)
         }
     }
 }
@@ -840,17 +878,18 @@ private fun DrainFocusSection(
     val prefs = repo.prefs
     val sem = batteryColors
     val avgCurrent = remember(repo.uiVersion) { BatteryReader.readAverageCurrent(context, prefs) }
+    val split = rec?.let { repo.drainSplit(it, System.currentTimeMillis(), s.level) }
 
     LiveDischargingHero(rec = rec, level = s.level, monitorOn = prefs.monitor, totalMs = totalMs, screenOn = screenOn, offAwake = offAwake, deep = deep, drop = drop, drainRate = drainRate)
 
     Spacer(Modifier.height(12.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         MetricCard(
-            label = "Drain rate",
+            label = "Combined drain",
             iconVec = Icons.Rounded.Speed,
             value = drainRate?.let { Calc.fmtNumber(it) } ?: "—",
             unit = if (drainRate != null) "%/h" else null,
-            sub = "$drop% over ${Calc.fmtDurationCompact(totalMs)}",
+            sub = "$drop% in ${Calc.fmtDurationCompact(totalMs)} (incl. sleep)",
             accentColor = sem.discharging,
             modifier = Modifier.weight(1f)
         )
@@ -863,6 +902,29 @@ private fun DrainFocusSection(
             accentColor = sem.caution,
             modifier = Modifier.weight(1f)
         )
+    }
+    if (split != null && (split.screenOnPctPerHr != null || split.screenOffPctPerHr != null)) {
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            MetricCard(
+                label = "Screen on rate",
+                iconVec = Icons.Rounded.Timer,
+                value = split.screenOnPctPerHr?.let { Calc.fmtNumber(it) } ?: "—",
+                unit = if (split.screenOnPctPerHr != null) "%/h" else null,
+                sub = if (split.screenOnMs >= 300_000L) "${Calc.fmtNumber(split.screenOnDropPct, 0)}% over ${Calc.fmtDurationCompact(split.screenOnMs)}" else "Needs 5m+ screen on",
+                accentColor = sem.screenOn,
+                modifier = Modifier.weight(1f)
+            )
+            MetricCard(
+                label = "Screen off rate",
+                iconVec = Icons.Rounded.Bedtime,
+                value = split.screenOffPctPerHr?.let { Calc.fmtNumber(it) } ?: "—",
+                unit = if (split.screenOffPctPerHr != null) "%/h" else null,
+                sub = if (split.screenOffMs >= 600_000L) "${Calc.fmtNumber(split.screenOffDropPct, 0)}% over ${Calc.fmtDurationCompact(split.screenOffMs)}" else "Needs 10m+ screen off",
+                accentColor = sem.deepSleep,
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
 
     val stats = repo.advancedStats
@@ -878,11 +940,12 @@ private fun DrainFocusSection(
                 onClick = { open("battery_use") }
             )
             1 -> GroupedActionTile("Screen-On From 100%", shape, subtitle = "Full discharges compared", value = repo.discharges.count { it.startLevel >= 100 && it.complete }.toString(), icon = Icons.Rounded.BatteryChargingFull, onClick = { open("screen_history") })
-            else -> GroupedActionTile("Overnight Drain", shape, subtitle = "Deep sleep & night rate", icon = Icons.Rounded.Bedtime, iconBg = MaterialTheme.colorScheme.tertiaryContainer, iconTint = MaterialTheme.colorScheme.onTertiaryContainer, onClick = { open("overnight") })
+            else -> GroupedActionTile("Overnight Drain", shape, subtitle = "Always on · deep sleep & night rate", icon = Icons.Rounded.Bedtime, onClick = { open("overnight") })
         }
     }
 
-    val recent = repo.discharges.sortedByDescending { it.start }.take(5)
+    val liveDischarge = repo.activeDischarge?.takeIf { it.end == 0L && it.start > 0L && repo.discharges.none { d -> d.start == it.start } }
+    val recent = (listOfNotNull(liveDischarge) + repo.discharges.sortedByDescending { it.start }).take(5)
     SectionLabel("Recent Discharges", action = if (recent.isNotEmpty()) "All" else null, onAction = { open("use_history") })
     if (recent.isEmpty()) {
         AppCard {
@@ -894,7 +957,7 @@ private fun DrainFocusSection(
             recent.forEachIndexed { i, d ->
                 DischargeSessionCard(
                     record = d,
-                    live = false,
+                    live = d.end == 0L,
                     currentLevel = s.level,
                     repo = repo,
                     index = i,
@@ -988,7 +1051,7 @@ fun TopBatteryUseScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Uni
 
 @Composable
 fun BatteryUseHistoryScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
-    val list = listOfNotNull(repo.activeDischarge?.takeIf { it.start > 0 && repo.discharges.none { d -> d.start == it.start } }) +
+    val list = listOfNotNull(repo.activeDischarge?.takeIf { it.end == 0L && it.start > 0 && repo.discharges.none { d -> d.start == it.start } }) +
         repo.discharges.sortedByDescending { it.start }
     SubScreen(title = "Discharge History", subtitle = "${list.size} saved", onBack = onBack) {
         Spacer(Modifier.height(6.dp))
@@ -1037,17 +1100,19 @@ fun DischargeDetailScreen(repo: AppRepo, startKey: Long, onBack: () -> Unit, ope
         val deep = rec.liveDeepSleepMs(SystemClock.elapsedRealtime(), SystemClock.uptimeMillis())
         val endLevel = if (isActive) (repo.snapshot.level ?: rec.endLevel) else rec.endLevel
         val drop = max(0, rec.startLevel - endLevel)
-        val rate = if (totalMs > 60_000L && drop > 0) drop / (totalMs / 3_600_000.0) else 0.0
+        val split = repo.drainSplit(rec, now, repo.snapshot.level)
 
         AppHero(
             sharedKey = "discharge:${rec.start}",
-            container = MaterialTheme.colorScheme.secondaryContainer,
-            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            container = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            accentGlow = Color.Transparent,
+            ambientCookie = false
         ) {
-            Text(if (isActive) "LIVE DISCHARGE" else "SAVED DISCHARGE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.72f), letterSpacing = 1.2.sp)
+            Text(if (isActive) "LIVE DISCHARGE" else "SAVED DISCHARGE", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.2.sp)
             Spacer(Modifier.height(4.dp))
-            Text("${rec.startLevel}% → $endLevel%", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
-            Text("${Calc.fmtDateTime(rec.start)} · ${Calc.fmtDurationCompact(totalMs)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f))
+            Text("${rec.startLevel}% → $endLevel%", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.onSurface)
+            Text("${Calc.fmtDateTime(rec.start)} · ${Calc.fmtDurationCompact(totalMs)}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (points.length() >= 2) {
             Spacer(Modifier.height(10.dp))
@@ -1061,8 +1126,15 @@ fun DischargeDetailScreen(repo: AppRepo, startKey: Long, onBack: () -> Unit, ope
         }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            MetricCard("Screen on", Calc.fmtDurationCompact(screenOn), "$drop% used", Modifier.weight(1f))
-            MetricCard("Deep sleep", Calc.fmtDurationCompact(deep), if (rate > 0) "${Calc.fmtNumber(rate)}%/h" else "—", Modifier.weight(1f))
+            MetricCard("Screen on", Calc.fmtDurationCompact(screenOn), "$drop% total used", Modifier.weight(1f))
+            MetricCard("Deep sleep", Calc.fmtDurationCompact(deep), split.overallPctPerHr?.let { "${Calc.fmtNumber(it)}%/h combined" } ?: "—", Modifier.weight(1f))
+        }
+        if (split.screenOnPctPerHr != null || split.screenOffPctPerHr != null) {
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricCard("Active drain", split.screenOnPctPerHr?.let { Calc.fmtNumber(it) } ?: "—", "Screen on · ${Calc.fmtNumber(split.screenOnDropPct, 0)}%", Modifier.weight(1f), unit = if (split.screenOnPctPerHr != null) "%/h" else null)
+                MetricCard("Idle drain", split.screenOffPctPerHr?.let { Calc.fmtNumber(it) } ?: "—", "Screen off · ${Calc.fmtNumber(split.screenOffDropPct, 0)}%", Modifier.weight(1f), unit = if (split.screenOffPctPerHr != null) "%/h" else null)
+            }
         }
         val apps = rec.apps.filter { it.mah > 0 }
         if (apps.isNotEmpty()) {
