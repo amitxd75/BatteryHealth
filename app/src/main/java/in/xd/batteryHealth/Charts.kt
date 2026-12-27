@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -192,6 +193,234 @@ fun BatteryHealthMeter(
             }
         }
     }
+}
+
+/**
+ * Architectural vertical Battery Health Cell used on the Health Hero:
+ *  - Calm static chamber showing real health % fill with an 80% benchmark tick.
+ *  - Shows a softly pulsing bolt glyph ONLY while actively charging.
+ */
+@Composable
+fun BatteryHealthCell(
+    healthPct: Float?,
+    liveLevelPct: Int?,
+    charging: Boolean,
+    modifier: Modifier = Modifier,
+    accentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer
+) {
+    val targetFrac = ((healthPct ?: (liveLevelPct?.toFloat() ?: 0f)) / 100f).coerceIn(0f, 1f)
+    val animFrac by animateFloatAsState(
+        targetValue = targetFrac,
+        animationSpec = ExpressiveMotion.screenTween(640),
+        label = "bh-cell-frac"
+    )
+    val pulseAlpha = if (charging) {
+        val inf = rememberInfiniteTransition(label = "bh-cell-pulse")
+        inf.animateFloat(
+            initialValue = 0.62f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1150, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+            label = "alpha"
+        ).value
+    } else 1f
+    val dash = remember { PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f) }
+
+    Box(
+        modifier
+            .width(82.dp)
+            .height(124.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val capW = 30.dp.toPx()
+            val capH = 7.dp.toPx()
+            val capGap = 3.dp.toPx()
+            val bodyTop = capH + capGap
+            val bodyH = h - bodyTop
+            val bodyR = 20.dp.toPx()
+            val inset = 6.dp.toPx()
+
+            // Top terminal cap
+            drawRoundRect(
+                color = accentColor.copy(alpha = 0.30f),
+                topLeft = Offset((w - capW) / 2f, 0f),
+                size = Size(capW, capH),
+                cornerRadius = CornerRadius(capH / 2f, capH / 2f)
+            )
+
+            // Outer recessed shell
+            drawRoundRect(
+                color = accentColor.copy(alpha = 0.11f),
+                topLeft = Offset(0f, bodyTop),
+                size = Size(w, bodyH),
+                cornerRadius = CornerRadius(bodyR, bodyR)
+            )
+            drawRoundRect(
+                color = accentColor.copy(alpha = 0.28f),
+                topLeft = Offset(1.dp.toPx(), bodyTop + 1.dp.toPx()),
+                size = Size(w - 2.dp.toPx(), bodyH - 2.dp.toPx()),
+                cornerRadius = CornerRadius(bodyR - 1.dp.toPx(), bodyR - 1.dp.toPx()),
+                style = Stroke(width = 2.dp.toPx())
+            )
+
+            // Inner chamber clipped rounded fill
+            val innerLeft = inset
+            val innerTop = bodyTop + inset
+            val innerW = w - inset * 2f
+            val innerH = bodyH - inset * 2f
+            val innerR = 14.dp.toPx()
+            val chamber = Path().apply {
+                addRoundRect(
+                    RoundRect(
+                        left = innerLeft,
+                        top = innerTop,
+                        right = innerLeft + innerW,
+                        bottom = innerTop + innerH,
+                        cornerRadius = CornerRadius(innerR, innerR)
+                    )
+                )
+            }
+            clipPath(chamber) {
+                val fillH = innerH * animFrac
+                val fillTop = innerTop + innerH - fillH
+                if (fillH > 2f) {
+                    drawRoundRect(
+                        color = accentColor.copy(alpha = if (healthPct != null) 0.92f else 0.42f),
+                        topLeft = Offset(innerLeft, fillTop),
+                        size = Size(innerW, fillH + 4.dp.toPx()),
+                        cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                    )
+                }
+            }
+
+            // 80% benchmark dashed line across chamber
+            val y80 = innerTop + innerH * 0.20f
+            val fillTop = innerTop + innerH * (1f - animFrac)
+            val lineColor = if (animFrac >= 0.80f && healthPct != null) {
+                Color.Black.copy(alpha = 0.30f)
+            } else {
+                accentColor.copy(alpha = 0.45f)
+            }
+            drawLine(
+                color = lineColor,
+                start = Offset(innerLeft + 4.dp.toPx(), y80),
+                end = Offset(innerLeft + innerW - 4.dp.toPx(), y80),
+                strokeWidth = 1.6.dp.toPx(),
+                cap = StrokeCap.Round,
+                pathEffect = dash
+            )
+            // Tiny notch ticks on left/right edges at 80%
+            if (fillTop > y80 + 2.dp.toPx() || fillTop < y80 - 2.dp.toPx()) {
+                drawCircle(
+                    color = accentColor.copy(alpha = 0.7f),
+                    radius = 2.dp.toPx(),
+                    center = Offset(innerLeft - 1.dp.toPx(), y80)
+                )
+            }
+        }
+
+        if (charging) {
+            Box(
+                Modifier
+                    .padding(top = 10.dp)
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f * pulseAlpha)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Bolt,
+                    contentDescription = "Charging",
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Collapses redundant flat integer-% plateaus to smooth trend midpoints and applies
+ * gentle clamped smoothing so curves glide cleanly without staircase steps or overshoot.
+ */
+private fun smoothCurvePoints(
+    pts: List<Offset>,
+    collapseFlatY: Boolean,
+    minY: Float,
+    maxY: Float,
+    minDxPx: Float = 8f
+): List<Offset> {
+    if (pts.size <= 2) return pts
+    val reduced = if (collapseFlatY) {
+        val out = mutableListOf<Offset>()
+        out.add(pts.first())
+        var i = 1
+        while (i < pts.lastIndex) {
+            val baseY = pts[i].y
+            var j = i
+            while (j + 1 < pts.lastIndex && abs(pts[j + 1].y - baseY) <= 0.75f) j++
+            if (j > i) {
+                // Keep one smooth midpoint anchor for flat integer-% shelves
+                out.add(Offset((pts[i].x + pts[j].x) * 0.5f, baseY))
+            } else {
+                out.add(pts[i])
+            }
+            i = j + 1
+        }
+        out.add(pts.last())
+        out
+    } else {
+        val out = mutableListOf<Offset>()
+        out.add(pts.first())
+        var i = 1
+        while (i < pts.lastIndex) {
+            var sumX = pts[i].x
+            var sumY = pts[i].y
+            var count = 1
+            var j = i + 1
+            while (j < pts.lastIndex && pts[j].x - pts[i].x < minDxPx) {
+                sumX += pts[j].x
+                sumY += pts[j].y
+                count++
+                j++
+            }
+            out.add(Offset(sumX / count, sumY / count))
+            i = j
+        }
+        out.add(pts.last())
+        out
+    }
+    if (reduced.size <= 2) return reduced
+    val pass = if (collapseFlatY) 2 else 1
+    var cur: List<Offset> = reduced
+    repeat(pass) {
+        cur = List(cur.size) { idx ->
+            if (idx == 0 || idx == cur.lastIndex) cur[idx]
+            else {
+                val sy = (cur[idx - 1].y * 0.22f + cur[idx].y * 0.56f + cur[idx + 1].y * 0.22f).coerceIn(minY, maxY)
+                Offset(cur[idx].x, sy)
+            }
+        }
+    }
+    return cur
+}
+
+/** In-place gentle smoothing preserving exact 1:1 pairing between base and high series. */
+private fun smoothOffsetsInPlace(pts: List<Offset>, minY: Float, maxY: Float, passes: Int = 1): List<Offset> {
+    if (pts.size <= 2 || passes <= 0) return pts
+    var cur = pts
+    repeat(passes) {
+        cur = List(cur.size) { idx ->
+            if (idx == 0 || idx == cur.lastIndex) cur[idx]
+            else {
+                val sy = (cur[idx - 1].y * 0.22f + cur[idx].y * 0.56f + cur[idx + 1].y * 0.22f).coerceIn(minY, maxY)
+                Offset(cur[idx].x, sy)
+            }
+        }
+    }
+    return cur
 }
 
 /**
@@ -526,17 +755,24 @@ fun SessionDetailChart(
 
                     fun flushSegment() {
                         if (segLinePts.isEmpty()) return
-                        val first = segLinePts.first()
-                        val last = segLinePts.last()
-                        appendMonotoneCubic(linePath, segLinePts, moveToFirst = true)
+                        val sLine = if (activeMode == 1) {
+                            smoothCurvePoints(segLinePts, collapseFlatY = true, minY = topPad, maxY = topPad + plotH)
+                        } else {
+                            smoothOffsetsInPlace(segLinePts, minY = topPad, maxY = topPad + plotH, passes = 1)
+                        }
+                        val sBase = if (activeMode == 1) sLine else smoothOffsetsInPlace(segBasePts, minY = topPad, maxY = topPad + plotH, passes = 1)
+                        val sHigh = if (activeMode == 0 && hasTwoPowers) smoothOffsetsInPlace(segHighPts, minY = topPad, maxY = topPad + plotH, passes = 1) else emptyList()
+                        val first = sLine.first()
+                        val last = sLine.last()
+                        appendMonotoneCubic(linePath, sLine, moveToFirst = true)
                         areaPath.moveTo(first.x, topPad + plotH)
-                        areaPath.lineTo(segBasePts.first().x, segBasePts.first().y)
-                        appendMonotoneCubic(areaPath, segBasePts, moveToFirst = false)
+                        areaPath.lineTo(sBase.first().x, sBase.first().y)
+                        appendMonotoneCubic(areaPath, sBase, moveToFirst = false)
                         areaPath.lineTo(last.x, topPad + plotH)
                         areaPath.close()
-                        if (activeMode == 0 && hasTwoPowers) {
-                            appendMonotoneCubic(bandPath, segBasePts, moveToFirst = true)
-                            val revHigh = segHighPts.asReversed()
+                        if (activeMode == 0 && hasTwoPowers && sHigh.isNotEmpty()) {
+                            appendMonotoneCubic(bandPath, sBase, moveToFirst = true)
+                            val revHigh = sHigh.asReversed()
                             bandPath.lineTo(revHigh.first().x, revHigh.first().y)
                             appendMonotoneCubic(bandPath, revHigh, moveToFirst = false)
                             bandPath.close()
@@ -924,15 +1160,16 @@ fun UnifiedTimelineChart(
             Modifier
                 .fillMaxWidth()
                 .height(height)
-                .pointerInput(validPoints) {
+                .pointerInput(validPoints, minT, maxT) {
                     detectTapGestures { offset ->
                         val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val idx = (frac * (validPoints.size - 1)).roundToInt().coerceIn(0, validPoints.lastIndex)
+                        val targetT = minT + frac * (maxT - minT)
+                        val idx = validPoints.indices.minByOrNull { abs(validPoints[it].ts.toFloat() - targetT) } ?: 0
                         scrubIdx = if (scrubIdx == idx) null else idx
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
                 }
-                .pointerInput(validPoints) {
+                .pointerInput(validPoints, minT, maxT) {
                     var lastIdx = -1
                     detectHorizontalDragGestures(
                         onDragEnd = { scrubIdx = null; lastIdx = -1 },
@@ -940,7 +1177,8 @@ fun UnifiedTimelineChart(
                     ) { change, _ ->
                         change.consume()
                         val frac = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                        val idx = (frac * (validPoints.size - 1)).roundToInt().coerceIn(0, validPoints.lastIndex)
+                        val targetT = minT + frac * (maxT - minT)
+                        val idx = validPoints.indices.minByOrNull { abs(validPoints[it].ts.toFloat() - targetT) } ?: 0
                         if (idx != lastIdx) {
                             lastIdx = idx
                             scrubIdx = idx
@@ -953,6 +1191,7 @@ fun UnifiedTimelineChart(
                 val topPad = 20.dp.toPx()
                 val bottomPad = 22.dp.toPx()
                 val plotH = size.height - topPad - bottomPad
+                val baselineY = topPad + plotH
                 val w = size.width
 
                 // Reference horizontal dashed grid lines (3 lines: top, mid, low)
@@ -976,73 +1215,75 @@ fun UnifiedTimelineChart(
                     Offset(x, y)
                 }
 
-                // Clip progressively for entrance reveal
                 val revealX = w * reveal.value
 
-                // Screen-on activity strip along the bottom baseline (Level mode)
-                if (metric == TimelineMetric.Level) {
-                    val stripY = size.height - 6.dp.toPx()
-                    val stripH = 5.dp.toPx()
-                    for (i in 0 until validPoints.lastIndex) {
-                        val p = validPoints[i]
-                        if (p.screenOn && !p.charging && coords[i].x <= revealX) {
-                            val endX = minOf(coords[i + 1].x, revealX)
-                            val segW = (endX - coords[i].x).coerceAtLeast(3.dp.toPx())
-                            drawRoundRect(
-                                color = screenBandColor,
-                                topLeft = Offset(coords[i].x, stripY - stripH / 2f),
-                                size = Size(segW, stripH),
-                                cornerRadius = CornerRadius(stripH / 2f, stripH / 2f)
-                            )
+                clipRect(left = 0f, top = 0f, right = revealX, bottom = size.height) {
+                    // Screen-on activity strip along the bottom baseline (Level mode)
+                    if (metric == TimelineMetric.Level) {
+                        val stripY = size.height - 6.dp.toPx()
+                        val stripH = 5.dp.toPx()
+                        for (i in 0 until validPoints.lastIndex) {
+                            val p = validPoints[i]
+                            if (p.screenOn && !p.charging) {
+                                val segW = (coords[i + 1].x - coords[i].x).coerceAtLeast(3.dp.toPx())
+                                drawRoundRect(
+                                    color = screenBandColor,
+                                    topLeft = Offset(coords[i].x, stripY - stripH / 2f),
+                                    size = Size(segW, stripH),
+                                    cornerRadius = CornerRadius(stripH / 2f, stripH / 2f)
+                                )
+                            }
                         }
                     }
-                }
 
-                // Segment-by-segment smooth colored curve + gradient fill (charging vs discharging!)
-                // Color each span by the destination point's state so drains immediately render blue
-                // and charges immediately render emerald!
-                val baselineY = topPad + plotH
-                var i = 0
-                while (i < validPoints.lastIndex) {
-                    val isCharge = validPoints[i + 1].charging
-                    val segColor = when (metric) {
-                        TimelineMetric.Temp -> sem.tempCurve
-                        else -> if (isCharge) sem.charging else sem.discharging
-                    }
-                    val segPts = mutableListOf(coords[i])
-                    var j = i + 1
-                    while (j <= validPoints.lastIndex) {
-                        val p0 = coords[j - 1]
-                        val p1 = coords[j]
-                        if (p0.x > revealX) break
-                        if (validPoints[j].charging != isCharge) break
-                        segPts.add(p1)
-                        j++
-                    }
-                    val endIdx = (j - 1).coerceAtLeast(i + 1).coerceAtMost(coords.lastIndex)
-                    val linePath = Path()
-                    val fillPath = Path()
-                    appendMonotoneCubic(linePath, segPts, moveToFirst = true)
-                    fillPath.moveTo(segPts.first().x, baselineY)
-                    fillPath.lineTo(segPts.first().x, segPts.first().y)
-                    appendMonotoneCubic(fillPath, segPts, moveToFirst = false)
-                    fillPath.lineTo(segPts.last().x, baselineY)
-                    fillPath.close()
-
-                    drawPath(
-                        path = fillPath,
-                        brush = Brush.verticalGradient(
-                            colors = listOf(segColor.copy(alpha = 0.28f), segColor.copy(alpha = 0.02f)),
-                            startY = topPad,
-                            endY = baselineY
+                    // Segment-by-segment smooth colored curve + gradient fill (charging vs discharging!)
+                    var i = 0
+                    while (i < validPoints.lastIndex) {
+                        val isCharge = validPoints[i + 1].charging
+                        val segColor = when (metric) {
+                            TimelineMetric.Temp -> sem.tempCurve
+                            else -> if (isCharge) sem.charging else sem.discharging
+                        }
+                        val segPts = mutableListOf(coords[i])
+                        var j = i + 1
+                        while (j <= validPoints.lastIndex) {
+                            if (validPoints[j].charging != isCharge) break
+                            segPts.add(coords[j])
+                            j++
+                        }
+                        val endIdx = (j - 1).coerceAtLeast(i + 1).coerceAtMost(coords.lastIndex)
+                        if (segPts.size == 1) segPts.add(coords[endIdx])
+                        val smoothed = smoothCurvePoints(
+                            pts = segPts,
+                            collapseFlatY = metric == TimelineMetric.Level,
+                            minY = topPad,
+                            maxY = baselineY,
+                            minDxPx = 9.dp.toPx()
                         )
-                    )
-                    drawPath(
-                        path = linePath,
-                        color = segColor,
-                        style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                    i = endIdx
+                        val linePath = Path()
+                        val fillPath = Path()
+                        appendMonotoneCubic(linePath, smoothed, moveToFirst = true)
+                        fillPath.moveTo(smoothed.first().x, baselineY)
+                        fillPath.lineTo(smoothed.first().x, smoothed.first().y)
+                        appendMonotoneCubic(fillPath, smoothed, moveToFirst = false)
+                        fillPath.lineTo(smoothed.last().x, baselineY)
+                        fillPath.close()
+
+                        drawPath(
+                            path = fillPath,
+                            brush = Brush.verticalGradient(
+                                colors = listOf(segColor.copy(alpha = 0.28f), segColor.copy(alpha = 0.02f)),
+                                startY = topPad,
+                                endY = baselineY
+                            )
+                        )
+                        drawPath(
+                            path = linePath,
+                            color = segColor,
+                            style = Stroke(width = 3.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        i = endIdx
+                    }
                 }
 
                 // Latest live endpoint dot
@@ -1110,7 +1351,7 @@ private fun ChartLegendDot(label: String, color: Color) {
     }
 }
 
-/** Smooth cubic Bézier animated sparkline used on Health History, Session Detail, Discharge Detail. */
+/** Smooth monotone cubic animated sparkline used on Health History, Session Detail, Discharge Detail. */
 @Composable
 fun LineChart(
     points: List<Pair<Float, Float>>,
@@ -1127,6 +1368,9 @@ fun LineChart(
     val surfaceColor = MaterialTheme.colorScheme.surfaceContainerLow
     Canvas(modifier.fillMaxWidth().height(height)) {
         if (points.size < 2) return@Canvas
+        val minX = points.minOf { it.first }
+        val maxX = points.maxOf { it.first }
+        val xRange = (maxX - minX).takeIf { it > 0.0001f } ?: 0f
         val minY = points.minOf { it.second }
         val maxY = points.maxOf { it.second }
         val range = (maxY - minY).takeIf { it > 0.0001f } ?: 1f
@@ -1134,37 +1378,40 @@ fun LineChart(
         val h = size.height
         val padY = 12.dp.toPx()
 
-        val coords = points.mapIndexed { i, (_, y) ->
-            val px = (i.toFloat() / (points.size - 1).coerceAtLeast(1)) * w
+        val rawCoords = points.mapIndexed { i, (x, y) ->
+            val px = if (xRange > 0f) ((x - minX) / xRange).coerceIn(0f, 1f) * w
+            else (i.toFloat() / (points.size - 1).coerceAtLeast(1)) * w
             val py = h - padY - ((y - minY) / range) * (h - padY * 2f)
             Offset(px, py)
-        }
+        }.sortedBy { it.x }
 
+        val smoothed = smoothCurvePoints(
+            pts = rawCoords,
+            collapseFlatY = false,
+            minY = padY,
+            maxY = h - padY,
+            minDxPx = 7.dp.toPx()
+        )
         val path = Path()
         val fillPath = Path()
-        path.moveTo(coords.first().x, coords.first().y)
-        fillPath.moveTo(coords.first().x, h)
-        fillPath.lineTo(coords.first().x, coords.first().y)
-        val maxX = w * reveal.value
-        for (i in 1 until coords.size) {
-            val prev = coords[i - 1]
-            val cur = coords[i]
-            if (prev.x > maxX) break
-            val cx = (prev.x + cur.x) / 2f
-            path.cubicTo(cx, prev.y, cx, cur.y, cur.x, cur.y)
-            fillPath.cubicTo(cx, prev.y, cx, cur.y, cur.x, cur.y)
-        }
-        val last = coords.last()
-        fillPath.lineTo(minOf(last.x, maxX), h)
+        appendMonotoneCubic(path, smoothed, moveToFirst = true)
+        fillPath.moveTo(smoothed.first().x, h)
+        fillPath.lineTo(smoothed.first().x, smoothed.first().y)
+        appendMonotoneCubic(fillPath, smoothed, moveToFirst = false)
+        fillPath.lineTo(smoothed.last().x, h)
         fillPath.close()
 
-        if (fill) {
-            drawPath(
-                fillPath,
-                brush = Brush.verticalGradient(listOf(color.copy(alpha = 0.28f), color.copy(alpha = 0.02f)))
-            )
+        val maxRevealX = w * reveal.value
+        clipRect(left = 0f, top = 0f, right = maxRevealX, bottom = h) {
+            if (fill) {
+                drawPath(
+                    fillPath,
+                    brush = Brush.verticalGradient(listOf(color.copy(alpha = 0.28f), color.copy(alpha = 0.02f)))
+                )
+            }
+            drawPath(path, color = color, style = Stroke(width = 3.0.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
-        drawPath(path, color = color, style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        val last = smoothed.last()
         drawCircle(color.copy(alpha = 0.25f), radius = 9.dp.toPx(), center = Offset(last.x - 2.dp.toPx(), last.y))
         drawCircle(color, radius = 4.6.dp.toPx(), center = Offset(last.x - 2.dp.toPx(), last.y))
         drawCircle(surfaceColor, radius = 1.9.dp.toPx(), center = Offset(last.x - 2.dp.toPx(), last.y))

@@ -109,7 +109,7 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
 
         Spacer(Modifier.height(10.dp))
 
-        // Signature Expressive Hero with Creative 10-Cell Segmented Battery + Ambient Cookie
+        // Signature Expressive Hero with Monumental Readout + Architectural Battery Health Cell
         AppHero(
             modifier = Modifier.staggeredEnter(0),
             sharedKey = "hero_health",
@@ -138,7 +138,7 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                         content = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
-                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     when {
                         h.healthPct == null -> "No reading"
@@ -147,84 +147,120 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                         else -> "Combined"
                     },
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
+                    modifier = Modifier.weight(1f)
                 )
-            }
-
-            Spacer(Modifier.height(16.dp))
-
-            // Original 2-state battery health meter (calm static when unplugged, live bolt badge while charging — no perpetual shine!)
-            BatteryHealthMeter(
-                healthPct = h.healthPct?.toFloat(),
-                liveLevelPct = s.level,
-                charging = s.charging && !s.full,
-                watts = s.powerW?.takeIf { s.charging && !s.full && it > 0.05 },
-                accentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
-                chargingAccent = sem.charging
-            )
-
-            Spacer(Modifier.height(16.dp))
-
-            if (h.healthPct != null) {
-                StableSwapText(
-                    text = "${h.healthPct.roundToInt()}% health",
-                    style = MaterialTheme.typography.displaySmall.copy(
-                        fontFamily = GoogleSansDisplay,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1
-                )
-                Spacer(Modifier.height(4.dp))
-                val capText = h.capacityInt?.let { Calc.fmtInt(it) }
-                val origText = h.originalMah?.let { Calc.fmtInt(it.roundToInt()) }
-                val copyLine = when {
-                    capText != null && origText != null && h.direct ->
-                        "Holds $capText of its original $origText mAh, measured at 100%."
-                    capText != null && origText != null ->
-                        "Holds about $capText of its original $origText mAh. Gets sharper as you charge."
-                    capText != null ->
-                        "Estimated at $capText mAh. Set rated capacity in Settings."
-                    else -> h.confidence.ifBlank { "Measured from charge counter." }
+                if (s.charging && !s.full) {
+                    s.powerW?.takeIf { it > 0.05 }?.let { w ->
+                        Pill(
+                            text = "${Calc.fmtNumber(w, if (w >= 10) 0 else 1)}W",
+                            container = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f),
+                            content = MaterialTheme.colorScheme.onPrimaryContainer,
+                            icon = Icons.Rounded.Bolt
+                        )
+                    }
                 }
-                Text(
-                    copyLine,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.84f)
-                )
-            } else {
-                Text(
-                    if (h.tooLow) "Charge to 100%" else "Not measured yet",
-                    style = MaterialTheme.typography.headlineMedium.copy(fontFamily = GoogleSansDisplay, fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    when {
-                        s.counterMah == null -> "No charge counter reported yet. Keep Monitor on and log a charge."
-                        h.tooLow -> "Currently at ${s.level}%. Reach 50% for an estimate or 100% for exact."
-                        else -> "Charge by at least 20% or reach 100% once to measure capacity."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f).padding(end = 14.dp)) {
+                    if (h.healthPct != null) {
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            RollingDigits(
+                                text = h.healthPct.roundToInt().toString(),
+                                style = MaterialTheme.typography.displayLarge.copy(
+                                    fontFamily = GoogleSansDisplay,
+                                    fontSize = 62.sp,
+                                    lineHeight = 62.sp,
+                                    letterSpacing = (-2.2).sp
+                                ),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                "%",
+                                style = MaterialTheme.typography.headlineMedium.copy(fontFamily = GoogleSansDisplay),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(bottom = 8.dp, start = 2.dp)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        val capText = h.capacityInt?.let { Calc.fmtInt(it) }
+                        val origText = h.originalMah?.let { Calc.fmtInt(it.roundToInt()) }
+                        Text(
+                            when {
+                                capText != null && origText != null -> "$capText / $origText mAh"
+                                capText != null -> "$capText mAh estimated"
+                                else -> h.confidence.ifBlank { "Battery health" }
+                            },
+                            style = MaterialTheme.typography.titleSmall.tabular(),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.94f),
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            when {
+                                h.direct -> "Measured directly at 100%."
+                                capText != null && origText != null -> "Real capacity estimated across your charges."
+                                else -> "Set rated capacity in Settings."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
+                            maxLines = 2
+                        )
+                    } else {
+                        Text(
+                            if (h.tooLow) "Charge\nto 100%" else "Not measured\nyet",
+                            style = MaterialTheme.typography.headlineLarge.copy(
+                                fontFamily = GoogleSansDisplay,
+                                fontWeight = FontWeight.Bold,
+                                lineHeight = 34.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            when {
+                                s.counterMah == null -> "Keep Monitor on and log a charge."
+                                h.tooLow -> "Now ${s.level}%. Reach 50% for estimate or 100% for exact."
+                                else -> "Charge by 20%+ or hit 100% once."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f),
+                            maxLines = 3
+                        )
+                    }
+                }
+
+                BatteryHealthCell(
+                    healthPct = h.healthPct?.toFloat(),
+                    liveLevelPct = s.level,
+                    charging = s.charging && !s.full,
+                    accentColor = MaterialTheme.colorScheme.onPrimaryContainer
                 )
             }
 
-            // Compact inline footer inside hero
+            // Compact inline footer inside hero with live % + comparison / method summary
             val footerLeft = when {
                 h.healthPct != null && prefs.settingsPct > 0 -> {
                     val diff = h.healthPct - prefs.settingsPct
-                    if (abs(diff) <= 0.5) "Matches Phone Settings (${prefs.settingsPct}%)"
-                    else "Settings ${prefs.settingsPct}% · ${if (diff > 0) "+" else "−"}${Calc.fmtNumber(abs(diff))} pts"
+                    if (abs(diff) <= 0.5) "Now ${s.level ?: "—"}% · Matches Settings (${prefs.settingsPct}%)"
+                    else "Now ${s.level ?: "—"}% · Settings ${prefs.settingsPct}% (${if (diff > 0) "+" else "−"}${Calc.fmtNumber(abs(diff))})"
                 }
-                h.healthPct != null && !h.direct && prefs.chargeLimit in 1..99 -> "Limit ${prefs.chargeLimit}% · charge to 100% once for exact"
+                h.healthPct != null && !h.direct && prefs.chargeLimit in 1..99 ->
+                    "Now ${s.level ?: "—"}% · Limit ${prefs.chargeLimit}% (hit 100% once)"
                 h.healthPct != null && h.methods.isNotEmpty() -> {
                     val count = h.methods.count { it.included }
-                    "$count ${if (count == 1) "method" else "methods"} counted · tap to inspect"
+                    "Now ${s.level ?: "—"}% · $count ${if (count == 1) "method" else "methods"} counted"
                 }
-                h.healthPct != null -> "Tap for measurement breakdown"
-                else -> "Tap to view measurement methods"
+                else -> "Now ${s.level ?: "—"}% · Tap to inspect methods"
             }
             Spacer(Modifier.height(14.dp))
             Box(Modifier.fillMaxWidth().height(1.dp).background(MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.14f)))
@@ -232,8 +268,8 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     footerLeft,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f),
+                    style = MaterialTheme.typography.labelMedium.tabular(),
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.90f),
                     modifier = Modifier.weight(1f).padding(end = 8.dp),
                     maxLines = 1,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
@@ -241,7 +277,7 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                 Text(
                     Calc.fmtTime(s.ts),
                     style = MaterialTheme.typography.labelSmall.tabular(),
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.65f)
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.74f)
                 )
             }
         }
@@ -372,11 +408,9 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                 )
                 1 -> GroupedActionTile(
                     title = "Overnight drain",
-                    subtitle = if (latestNight != null) "${Calc.fmtDurationCompact(latestNight.end - latestNight.start)} · ${Calc.fmtNumber(latestNight.deepSleepPct, 0)}% deep sleep" else "Auto-detects screen-off nights",
+                    subtitle = if (latestNight != null) "${Calc.fmtDurationCompact(latestNight.end - latestNight.start)} · ${Calc.fmtNumber(latestNight.deepSleepPct, 0)}% deep sleep" else "Always on · logs sleep nights",
                     value = latestNight?.let { "−${Calc.fmtNumber(it.rate)}%/h" } ?: "—",
                     icon = Icons.Rounded.Bedtime,
-                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                     shape = shape,
                     sharedKey = "tile_overnight",
                     onClick = { open("overnight") }
@@ -394,8 +428,6 @@ fun HealthScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState
                     title = "How it's measured",
                     subtitle = if (h.methods.isNotEmpty()) "${h.methods.count { it.included }} of ${h.methods.size} methods weighted" else "Charge counter & battery chip",
                     icon = Icons.Rounded.Shield,
-                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                    iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                     shape = shape,
                     onClick = { open("how") }
                 )
@@ -851,7 +883,7 @@ fun OvernightScreen(repo: AppRepo, onBack: () -> Unit) {
             } else {
                 Text("No night recorded yet", style = MaterialTheme.typography.headlineSmall, color = MaterialTheme.colorScheme.onPrimaryContainer, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(4.dp))
-                Text("Leave unplugged with screen off for 3+ h between 00:00 and 05:59, or run a manual test below.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                Text("Leave unplugged with screen off for 3+ hours overnight (e.g. 9 PM → 10 AM), or run a manual test below.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f))
             }
         }
         if (nights.size >= 2) {
@@ -953,14 +985,24 @@ fun OvernightScreen(repo: AppRepo, onBack: () -> Unit) {
             }
         }
 
+        if (!prefs.monitor) {
+            Spacer(Modifier.height(10.dp))
+            AppCard(color = sem.cautionContainer, contentColor = sem.onCautionContainer) {
+                Text("Battery Monitor is off", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(2.dp))
+                Text("Turn on Monitor so overnight sleep is automatically logged in the background.", style = MaterialTheme.typography.bodySmall)
+                Spacer(Modifier.height(10.dp))
+                PrimaryButton("Turn on Monitor", onClick = { repo.setMonitor(true); repo.showNotice("Monitor turned on") }, modifier = Modifier.fillMaxWidth())
+            }
+        }
         SectionLabel("Detection")
         GroupedContainer(2) { i, shape ->
             when (i) {
-                0 -> GroupedToggleTile("Auto-detect nights", shape, prefs.nightAuto, { prefs.nightAuto = it; if (!it) prefs.nightCand = null; repo.notifyPrefs() }, subtitle = "Optional · logs 3+ h screen off overnight")
+                0 -> GroupedActionTile("Automatic detection", shape, subtitle = "Always on · logs 3+ h sleep overlapping night (e.g. 9 PM → 10 AM)", value = "Always on", valueColor = MaterialTheme.colorScheme.primary, showChevron = false)
                 else -> GroupedToggleTile("Morning summary", shape, prefs.nightNotify, { prefs.nightNotify = it; repo.notifyPrefs() }, subtitle = "Show overnight drain rate on wake")
             }
         }
-        HelpCard("Healthy standby drain is typically under 0.8%/h on Wi-Fi. Turning auto-detect off doesn't affect health, charging, or usage tracking.")
+        HelpCard("Healthy standby drain is typically under 0.8%/h on Wi-Fi. Quick checks under 2 minutes won't split your night.")
     }
 }
 
