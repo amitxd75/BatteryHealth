@@ -82,7 +82,7 @@ fun AdvancedScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
             if (nonce > 0) repo.showNotice(msg)
         }.onFailure {
             dumpOk = false
-            if (nonce > 0) repo.showNotice("ADB permission not granted yet.")
+            if (nonce > 0) repo.showNotice(it.message ?: AdbAccess.DEFAULT_DENIAL)
         }
     }
 
