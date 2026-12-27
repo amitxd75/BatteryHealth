@@ -369,9 +369,7 @@ fun BatteryTheme(
     val fallback = if (useDark) staticDarkScheme(preset) else staticLightScheme(preset)
     val baseScheme: ColorScheme = if (dynamicColor && Build.VERSION.SDK_INT >= 31) {
         try {
-            val dyn = if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            // Guard against OEM/monochrome dynamic dark palettes yielding a bright light-grey hero container.
-            if (useDark && dyn.primaryContainer.luminance() > 0.50f) fallback else dyn
+            if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         } catch (_: Throwable) {
             fallback
         }

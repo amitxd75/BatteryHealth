@@ -170,7 +170,7 @@ fun AppHero(
     modifier: Modifier = Modifier,
     container: Color = MaterialTheme.colorScheme.primaryContainer,
     contentColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    accentGlow: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+    accentGlow: Color = contentColor.copy(alpha = 0.08f),
     ambientCookie: Boolean = true,
     sharedKey: String? = null,
     onClick: (() -> Unit)? = null,
@@ -183,7 +183,7 @@ fun AppHero(
     val heroShape = RoundedCornerShape(corner)
     val scaleMod = if (onClick != null) Modifier.expressivePressScale(interaction, 0.975f) else Modifier
     val brush = Brush.linearGradient(
-        colors = listOf(container, androidx.compose.ui.graphics.lerp(container, accentGlow.copy(alpha = 1f), 0.12f))
+        colors = listOf(container, androidx.compose.ui.graphics.lerp(container, accentGlow.copy(alpha = 1f), 0.06f))
     )
     val clickMod = if (onClick != null) {
         Modifier.clickable(interactionSource = interaction, indication = ripple()) {
@@ -708,7 +708,7 @@ fun PrimaryButton(
     val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val corner by animateDpAsState(if (pressed) 14.dp else 28.dp, ExpressiveMotion.spatialFast(), label = "btn-shape")
+    val corner by animateDpAsState(if (pressed) 14.dp else 26.dp, ExpressiveMotion.spatialFast(), label = "btn-shape")
     Button(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -716,7 +716,7 @@ fun PrimaryButton(
         },
         enabled = enabled,
         interactionSource = interaction,
-        modifier = modifier.height(54.dp).expressivePressScale(interaction, 0.97f),
+        modifier = modifier.height(52.dp).expressivePressScale(interaction, 0.97f),
         shape = RoundedCornerShape(corner),
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
@@ -742,7 +742,7 @@ fun TonalButton(
     val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val corner by animateDpAsState(if (pressed) 12.dp else 24.dp, ExpressiveMotion.spatialFast(), label = "tbtn-shape")
+    val corner by animateDpAsState(if (pressed) 14.dp else 26.dp, ExpressiveMotion.spatialFast(), label = "tbtn-shape")
     Button(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -750,7 +750,7 @@ fun TonalButton(
         },
         enabled = enabled,
         interactionSource = interaction,
-        modifier = modifier.height(48.dp).expressivePressScale(interaction, 0.97f),
+        modifier = modifier.height(52.dp).expressivePressScale(interaction, 0.97f),
         shape = RoundedCornerShape(corner),
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.secondaryContainer,
