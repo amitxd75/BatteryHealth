@@ -33,6 +33,10 @@ class AppRepo private constructor(context: Context) {
 
     var uiVersion by mutableStateOf(0)
         private set
+    var prefsVersion by mutableStateOf(0)
+        private set
+    var themeVersion by mutableStateOf(0)
+        private set
     var snapshot by mutableStateOf(BatteryReader.read(appContext, prefs))
         private set
     var readings by mutableStateOf(Reading.decode(prefs.readings))
@@ -97,6 +101,15 @@ class AppRepo private constructor(context: Context) {
     }
 
     fun bump() { recompute() }
+
+    /** Lightweight UI refresh for preference/toggle/slider updates without heavy math or Binder IPC. */
+    fun notifyPrefs() { prefsVersion++ }
+
+    /** Lightweight theme refresh so only theme-reading composables recompose. */
+    fun notifyTheme() {
+        themeVersion++
+        prefsVersion++
+    }
 
     fun diag(message: String) {
         val ts = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())

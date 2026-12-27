@@ -6,9 +6,38 @@ import android.content.SharedPreferences
 class Prefs(context: Context) {
     val sp: SharedPreferences = context.applicationContext.getSharedPreferences("battery", Context.MODE_PRIVATE)
 
+    /** Legacy combined theme key kept for one-time migration. */
     var theme: Int
         get() = sp.getInt("theme", 0)
         set(v) = sp.edit().putInt("theme", v).apply()
+    /** 0 = System, 1 = Light, 2 = Dark */
+    var themeMode: Int
+        get() {
+            if (!sp.contains("theme_mode") && sp.contains("theme")) {
+                return when (sp.getInt("theme", 0)) {
+                    1 -> 1
+                    2, 3 -> 2
+                    else -> 0
+                }
+            }
+            return sp.getInt("theme_mode", 0)
+        }
+        set(v) = sp.edit().putInt("theme_mode", v).apply()
+    var dynamicColor: Boolean
+        get() = sp.getBoolean("dynamic_color", true)
+        set(v) = sp.edit().putBoolean("dynamic_color", v).apply()
+    var amoledDark: Boolean
+        get() {
+            if (!sp.contains("amoled_dark") && sp.contains("theme")) {
+                return sp.getInt("theme", 0) == 3
+            }
+            return sp.getBoolean("amoled_dark", false)
+        }
+        set(v) = sp.edit().putBoolean("amoled_dark", v).apply()
+    /** 0 = Sapphire (default), 1 = Indigo, 2 = Coral, 3 = Amber, 4 = Teal */
+    var accentPreset: Int
+        get() = sp.getInt("accent_preset", 0)
+        set(v) = sp.edit().putInt("accent_preset", v).apply()
     var showNavLabels: Boolean
         get() = sp.getBoolean("show_nav_labels", true)
         set(v) = sp.edit().putBoolean("show_nav_labels", v).apply()

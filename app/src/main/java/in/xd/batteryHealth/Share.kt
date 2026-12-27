@@ -126,7 +126,9 @@ object Sharing {
         } catch (_: Throwable) { null }
     }
 
-    fun feedbackText(repo: AppRepo, topic: String, message: String, includeDetails: Boolean): String {
+    fun feedbackText(context: Context, repo: AppRepo, topic: String, message: String, includeDetails: Boolean): String {
+        val ver = AppUpdater.currentVersion(context)
+        val code = AppUpdater.currentVersionCode(context)
         if (!includeDetails) return "Battery Health – Feedback\n\nTopic: $topic\n\n${message.ifBlank { "(no message)" }}"
         val s = repo.snapshot
         val h = repo.health
@@ -139,7 +141,7 @@ object Sharing {
             appendLine("— Phone —")
             appendLine("Model: ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}")
             appendLine("Android ${android.os.Build.VERSION.RELEASE} (SDK ${android.os.Build.VERSION.SDK_INT})")
-            appendLine("App 1.0.0 (1)")
+            appendLine("App $ver ($code)")
             appendLine()
             appendLine("— Battery —")
             appendLine("Level ${s.level ?: "n/a"}% · ${s.statusLabel} · ${s.plugLabel}")
@@ -148,17 +150,14 @@ object Sharing {
         }
     }
 
-    fun feedbackUrl(repo: AppRepo, topic: String, message: String, includeDetails: Boolean): String {
-        val url = Uri.parse("https://docs.google.com/forms/d/e/1FAIpQLScQrTC2h3ksudcliFCCklMRmwYxvLvejR1PvipF1Pi7KVegfg/viewform")
-            .buildUpon().appendQueryParameter("usp", "pp_url")
-            .appendQueryParameter("entry.15216877", topic)
-            .appendQueryParameter("entry.1086716108", "Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.DISPLAY}")
-            .appendQueryParameter("entry.343264377", "1.0.0 (1)")
-        val h = repo.health
-        if (repo.prefs.settingsPct > 0) url.appendQueryParameter("entry.630336924", "${repo.prefs.settingsPct}%")
-        if (h.healthPct != null) url.appendQueryParameter("entry.253167367", String.format(Locale.US, "%.1f%%", h.healthPct))
-        val body = if (includeDetails) feedbackText(repo, topic, message, true) else message
-        url.appendQueryParameter("entry.1477730305", body.take(3500))
-        return url.build().toString()
+    fun feedbackUrl(context: Context, repo: AppRepo, topic: String, message: String, includeDetails: Boolean): String {
+        val title = "[$topic] ${message.lineSequence().firstOrNull()?.take(60)?.ifBlank { "Feedback" } ?: "Feedback"}"
+        val body = feedbackText(context, repo, topic, message, includeDetails).take(3500)
+        return Uri.parse("https://github.com/naveenxd/BatteryHealth/issues/new")
+            .buildUpon()
+            .appendQueryParameter("title", title)
+            .appendQueryParameter("body", body)
+            .build()
+            .toString()
     }
 }
