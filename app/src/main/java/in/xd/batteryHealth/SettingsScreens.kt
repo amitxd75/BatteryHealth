@@ -10,7 +10,10 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -89,25 +92,26 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 @Composable
-fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
+fun SettingsScreen(repo: AppRepo, open: (String) -> Unit, scrollState: ScrollState = rememberScrollState()) {
+    repo.prefsVersion
+    repo.uiVersion
     val context = LocalContext.current
     val prefs = repo.prefs
     val s = repo.snapshot
     val sem = batteryColors
-    var showSettingsHealth by remember { mutableStateOf(false) }
-    var showCapacity by remember { mutableStateOf(false) }
-    var showLimit by remember { mutableStateOf(false) }
+    val systemDark = isSystemInDarkTheme()
+    val effectiveDark = when (prefs.themeMode) { 1 -> false; 2 -> true; else -> systemDark }
     var showHideNotif by remember { mutableStateOf(false) }
 
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = Spacing.md)
             .padding(bottom = Spacing.bottomBarClearance)
             .navigationBarsPadding()
     ) {
-        PageHeader(title = "Settings", kicker = "On-device · private")
+        PageHeader(title = "Settings", kicker = "On-device · local-first")
         Spacer(Modifier.height(8.dp))
 
         // Live Monitor Status Hero Strip
@@ -150,62 +154,86 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
             }
         }
 
-        // Visual Theme Swatch Selector + Navigation Bar Labels Toggle
+        // Clean orthogonal Appearance configuration: Light/Dark/System · Dynamic color · AMOLED pure black · Accent · Nav labels
         SectionLabel("Appearance")
-        ThemeSwatchRow(
-            selected = prefs.theme.coerceIn(0, 3),
-            onSelect = { prefs.theme = it; repo.bump() },
+        ExpressiveSegmentedTabs(
+            options = listOf("System", "Light", "Dark"),
+            selectedIndex = prefs.themeMode.coerceIn(0, 2),
+            onSelect = {
+                prefs.themeMode = it
+                repo.notifyTheme()
+            },
             modifier = Modifier.staggeredEnter(1)
         )
-        Spacer(Modifier.height(10.dp))
-        GroupedContainer(1, modifier = Modifier.staggeredEnter(1)) { _, shape ->
+        Spacer(Modifier.height(8.dp))
+        Column(Modifier.fillMaxWidth().staggeredEnter(1), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val dynamicSupported = Build.VERSION.SDK_INT >= 31
+            val showAccentPicker = !prefs.dynamicColor || !dynamicSupported
+            val itemCount = 3 + if (showAccentPicker) 1 else 0
+            var idx = 0
+            if (dynamicSupported) {
+                GroupedToggleTile(
+                    title = "Dynamic color",
+                    subtitle = "Match colors to your wallpaper",
+                    shape = groupedItemShape(idx++, itemCount),
+                    checked = prefs.dynamicColor,
+                    onCheckedChange = {
+                        prefs.dynamicColor = it
+                        repo.notifyTheme()
+                    },
+                    icon = Icons.Rounded.Widgets
+                )
+            }
+            if (showAccentPicker) {
+                AccentPresetRow(
+                    selected = prefs.accentPreset,
+                    shape = groupedItemShape(idx++, itemCount),
+                    onSelect = {
+                        prefs.accentPreset = it
+                        repo.notifyTheme()
+                    }
+                )
+            }
+            GroupedToggleTile(
+                title = "AMOLED pure black",
+                subtitle = if (effectiveDark) "True black background, keeps your accent" else "Applies when Dark mode is active",
+                shape = groupedItemShape(idx++, itemCount),
+                checked = prefs.amoledDark,
+                onCheckedChange = {
+                    prefs.amoledDark = it
+                    repo.notifyTheme()
+                },
+                icon = Icons.Rounded.Bedtime
+            )
             GroupedToggleTile(
                 title = "Bottom bar labels",
-                subtitle = if (prefs.showNavLabels) "Show tab names under icons" else "Clean icon-only floating pill",
-                shape = shape,
+                subtitle = if (prefs.showNavLabels) "Show tab names under icons" else "Icon-only floating pill",
+                shape = groupedItemShape(idx, itemCount),
                 checked = prefs.showNavLabels,
-                onCheckedChange = { prefs.showNavLabels = it; repo.bump() },
+                onCheckedChange = {
+                    prefs.showNavLabels = it
+                    repo.notifyPrefs()
+                },
                 icon = Icons.AutoMirrored.Rounded.Label
             )
         }
 
-        // Health Inputs
-        SectionLabel("Health Inputs")
-        GroupedContainer(3, modifier = Modifier.staggeredEnter(2)) { i, shape ->
-            when (i) {
-                0 -> GroupedActionTile("Health in Settings", shape, subtitle = "Compare with system %", value = if (prefs.settingsPct > 0) "${prefs.settingsPct}%" else "Off", icon = Icons.Rounded.Shield, onClick = { showSettingsHealth = true })
-                1 -> GroupedActionTile("Original capacity", shape, subtitle = if (prefs.designMah > 0) "Manual box value" else "Auto-detected", value = s.capacityMah?.let { "${Calc.fmtInt(it)} mAh" } ?: "—", icon = Icons.Rounded.BatteryStd, onClick = { showCapacity = true })
-                else -> GroupedActionTile("Charge limit hint", shape, subtitle = "Marks readings below 100%", value = if (prefs.chargeLimit > 0) "${prefs.chargeLimit}%" else "None", icon = Icons.Rounded.BatteryChargingFull, onClick = { showLimit = true })
-            }
-        }
-
-        // Monitoring
-        SectionLabel("Monitoring")
-        GroupedContainer(4, modifier = Modifier.staggeredEnter(3)) { i, shape ->
-            when (i) {
-                0 -> GroupedActionTile("Battery Monitor", shape, subtitle = "Foreground logging & reboot recovery", value = if (prefs.monitor) "On" else "Off", icon = Icons.Rounded.MonitorHeart, onClick = { open("settings_monitor") })
-                1 -> GroupedActionTile("Notification style", shape, subtitle = "Format & visibility", value = when (prefs.hideNotif) { 1 -> "Quiet"; 2 -> "Hidden"; else -> "Live" }, icon = Icons.Rounded.Notifications, onClick = { showHideNotif = true })
-                2 -> GroupedActionTile("Usage access", shape, subtitle = "Exact screen-on time", value = if (UsageReader.hasAccess(context)) "Allowed" else "Off", icon = Icons.Rounded.Schedule, onClick = { openUsageAccess(context) })
-                else -> GroupedActionTile("Advanced Mode", shape, subtitle = repo.advancedStats?.source ?: "Per-app drain via ADB or file", value = if (repo.advancedStats != null) "On" else "Off", icon = Icons.Rounded.Terminal, onClick = { open("advanced") })
-            }
-        }
-
-        // Alerts (inline expandable M3 Expressive sliders + quick presets below when ON!)
+        // Inline expandable Alerts (M3 Expressive split-track slider + preset chips)
         SectionLabel("Alerts")
-        Column(Modifier.fillMaxWidth().staggeredEnter(4), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(Modifier.fillMaxWidth().staggeredEnter(2), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             ExpandableAlertTile(
                 title = "Charge alert",
                 subtitle = if (prefs.chargeAlert) "Notify at ${prefs.chargeAlertLevel}% while charging" else "Off · tap toggle to pick target",
                 index = 0,
                 count = 2,
                 checked = prefs.chargeAlert,
-                onCheckedChange = { prefs.chargeAlert = it; prefs.setFlag("charge_fired", false); repo.bump() },
+                onCheckedChange = { prefs.chargeAlert = it; prefs.setFlag("charge_fired", false); repo.notifyPrefs() },
                 sliderLabel = "Alert level",
                 value = prefs.chargeAlertLevel.coerceIn(50, 100),
                 range = 50..100,
                 presets = listOf(60, 80, 90, 100),
                 format = { "$it%" },
-                onValueChange = { v -> prefs.chargeAlertLevel = v; prefs.setFlag("charge_fired", false); repo.bump() },
+                onValueChange = { v -> prefs.chargeAlertLevel = v; prefs.setFlag("charge_fired", false); repo.notifyPrefs() },
                 icon = Icons.Rounded.Bolt,
                 iconBg = sem.healthyContainer,
                 iconTint = sem.onHealthyContainer,
@@ -218,13 +246,13 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
                 index = 1,
                 count = 2,
                 checked = prefs.tempAlert,
-                onCheckedChange = { prefs.tempAlert = it; prefs.setFlag("temp_fired", false); repo.bump() },
+                onCheckedChange = { prefs.tempAlert = it; prefs.setFlag("temp_fired", false); repo.notifyPrefs() },
                 sliderLabel = "Heat threshold",
                 value = prefs.tempAlertC.coerceIn(35, 50),
                 range = 35..50,
                 presets = listOf(38, 40, 42, 45),
                 format = { "$it°C" },
-                onValueChange = { v -> prefs.tempAlertC = v; prefs.setFlag("temp_fired", false); repo.bump() },
+                onValueChange = { v -> prefs.tempAlertC = v; prefs.setFlag("temp_fired", false); repo.notifyPrefs() },
                 icon = Icons.Rounded.Thermostat,
                 iconBg = sem.cautionContainer,
                 iconTint = sem.onCautionContainer,
@@ -233,139 +261,259 @@ fun SettingsScreen(repo: AppRepo, open: (String) -> Unit) {
             )
         }
 
-        // Overnight
-        SectionLabel("Overnight Drain")
-        GroupedContainer(3) { i, shape ->
+        // Streamlined sub-page hubs (calm, short, zero wall of toggles!)
+        SectionLabel("Battery & Monitoring")
+        GroupedContainer(3, modifier = Modifier.staggeredEnter(3)) { i, shape ->
             when (i) {
-                0 -> GroupedToggleTile("Auto-detect nights", shape, prefs.nightAuto, { prefs.nightAuto = it; if (!it) prefs.nightCand = null; repo.bump() }, subtitle = "3+ h screen off (00:00–05:59)", icon = Icons.Rounded.Bedtime)
-                1 -> GroupedToggleTile("Morning summary", shape, prefs.nightNotify, { prefs.nightNotify = it; repo.bump() }, subtitle = "Notify drain rate on wake", icon = Icons.Rounded.Notifications)
-                else -> GroupedActionTile("Overnight details", shape, subtitle = "History & manual test", icon = Icons.Rounded.Bedtime, onClick = { open("overnight") })
+                0 -> GroupedActionTile(
+                    "Calibration & inputs", shape,
+                    subtitle = "Capacity, Settings % & charge limit hint",
+                    value = s.capacityMah?.let { "${Calc.fmtInt(it)} mAh" },
+                    icon = Icons.Rounded.BatteryStd,
+                    onClick = { open("settings_calibration") }
+                )
+                1 -> GroupedActionTile(
+                    "Monitoring & overnight", shape,
+                    subtitle = "Style, usage access & night detection",
+                    value = when (prefs.hideNotif) { 1 -> "Quiet"; 2 -> "Hidden"; else -> "Live" },
+                    icon = Icons.Rounded.Notifications,
+                    onClick = { open("settings_monitoring") }
+                )
+                else -> GroupedActionTile(
+                    "Advanced Mode", shape,
+                    subtitle = repo.advancedStats?.source ?: "Per-app drain via ADB or file",
+                    value = if (repo.advancedStats != null) "On" else "Off",
+                    icon = Icons.Rounded.Terminal,
+                    onClick = { open("advanced") }
+                )
             }
         }
 
-        // Widgets & Help
-        SectionLabel("Widgets & Help")
-        GroupedContainer(4) { i, shape ->
+        SectionLabel("App")
+        GroupedContainer(4, modifier = Modifier.staggeredEnter(4)) { i, shape ->
             when (i) {
-                0 -> GroupedActionTile("Home screen widgets", shape, subtitle = "6 solid Material 3 widgets", icon = Icons.Rounded.Widgets, onClick = { open("settings_widgets") })
-                1 -> GroupedActionTile("How it's measured", shape, subtitle = "Methods & weights", icon = Icons.Rounded.Shield, onClick = { open("how") })
-                2 -> GroupedActionTile("Send feedback", shape, subtitle = "Opens form in browser", icon = Icons.Rounded.Feedback, onClick = { open("settings_feedback") })
-                else -> GroupedActionTile("Diagnostics", shape, subtitle = "Log, raw data & current calibration", icon = Icons.Rounded.BugReport, onClick = { open("settings_diagnostics") })
+                0 -> GroupedActionTile("Home screen widgets", shape, subtitle = "6 Material 3 widgets", icon = Icons.Rounded.Widgets, onClick = { open("settings_widgets") })
+                1 -> GroupedActionTile("About Battery Health", shape, subtitle = "v${AppUpdater.currentVersion(context)} · Updates & developer", icon = Icons.Rounded.Info, iconBg = MaterialTheme.colorScheme.primaryContainer, iconTint = MaterialTheme.colorScheme.onPrimaryContainer, onClick = { open("settings_about") })
+                2 -> GroupedActionTile("Diagnostics & device", shape, subtitle = "${Build.MODEL} · Logs & calibration", icon = Icons.Rounded.BugReport, onClick = { open("settings_diagnostics") })
+                else -> GroupedActionTile("Maintenance & reset", shape, subtitle = "Clear data or replay setup", icon = Icons.Rounded.RestartAlt, iconBg = MaterialTheme.colorScheme.surfaceContainerHighest, iconTint = MaterialTheme.colorScheme.onSurfaceVariant, onClick = { open("settings_maintenance") })
             }
-        }
-
-        // About
-        SectionLabel("About")
-        GroupedContainer(2) { i, shape ->
-            when (i) {
-                0 -> GroupedActionTile("About Battery Health", shape, subtitle = "v1.0.0 · App & developer", icon = Icons.Rounded.Info, iconBg = MaterialTheme.colorScheme.primaryContainer, iconTint = MaterialTheme.colorScheme.onPrimaryContainer, onClick = { open("settings_about") })
-                else -> GroupedActionTile("Phone & device info", shape, subtitle = "${Build.MODEL} · Android ${Build.VERSION.RELEASE}", icon = Icons.Rounded.Smartphone, onClick = { open("settings_info") })
-            }
-        }
-
-        Spacer(Modifier.height(12.dp))
-        GroupedContainer(1) { _, shape ->
-            GroupedActionTile(
-                "Maintenance & reset",
-                shape,
-                subtitle = "Clear logs, readings, or re-run setup",
-                icon = Icons.Rounded.RestartAlt,
-                iconBg = MaterialTheme.colorScheme.surfaceContainerHighest,
-                iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                onClick = { open("settings_maintenance") }
-            )
         }
     }
 
-    if (showSettingsHealth) {
-        NumberDialog("Health in Settings", "Phone Settings health", if (prefs.settingsPct > 0) prefs.settingsPct.toString() else "", "%", "0 clears comparison.", allowZero = true, onConfirm = { v ->
-            if (v in 0..100) { prefs.settingsPct = v; repo.bump() }
-        }, onDismiss = { showSettingsHealth = false })
-    }
-    if (showCapacity) {
-        NumberDialog("Original capacity", "Capacity", (if (prefs.designMah > 0) prefs.designMah else s.capacityMah ?: 0).toString(), "mAh", "0 resets to auto (${BatteryReader.readPhoneCapacity(context)?.let { "${Calc.fmtInt(it)} mAh" } ?: "n/a"}).", allowZero = true, onConfirm = { v ->
-            when {
-                v == 0 -> { prefs.designMah = 0; repo.recompute(); repo.showNotice("Set to auto") }
-                v in 500..30000 -> { prefs.designMah = v; repo.recompute(); repo.showNotice("Set to ${Calc.fmtInt(v)} mAh") }
-                else -> repo.showNotice("Enter 500–30,000 mAh")
-            }
-        }, onDismiss = { showCapacity = false })
-    }
-    if (showLimit) {
-        NumberDialog("Charge limit hint", "Usual limit", prefs.chargeLimit.toString(), "%", "0 = No limit, or 50–99%.", allowZero = true, onConfirm = { v ->
-            if (v == 0 || v in 50..99) { prefs.chargeLimit = v; repo.bump() }
-        }, onDismiss = { showLimit = false })
-    }
     if (showHideNotif) {
         ChoiceDialog(
-            "Notification style",
-            listOf("Live · full metrics & ETA", "Quiet · one minimal line", "Hidden · monitor keeps running"),
-            prefs.hideNotif.coerceIn(0, 2),
-            { idx ->
+            title = "Notification style",
+            subtitle = "Applies live — tap options to preview, then press Done.",
+            options = listOf("Live · full metrics & ETA", "Quiet · one minimal line", "Hidden · monitor keeps running"),
+            selectedIndex = prefs.hideNotif.coerceIn(0, 2),
+            onSelect = { idx ->
                 prefs.hideNotif = idx
                 if (prefs.monitor) MonitorJob.refreshMonitor(context)
-                repo.bump()
+                repo.notifyPrefs()
             },
-            { showHideNotif = false }
+            onDismiss = { showHideNotif = false },
+            dismissOnSelect = false
         )
     }
 }
 
 @Composable
-private fun ThemeSwatchRow(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+private fun AccentPresetRow(selected: Int, shape: androidx.compose.ui.graphics.Shape, onSelect: (Int) -> Unit) {
     val haptic = LocalHapticFeedback.current
-    val items = listOf(
-        Triple(0, "Dynamic", listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)),
-        Triple(1, "Light", listOf(Color(0xFFF3F8F5), Color(0xFF006B58), Color(0xFF9AF2DA))),
-        Triple(2, "Dark", listOf(Color(0xFF0C1411), Color(0xFF77DABF), Color(0xFF005142))),
-        Triple(3, "AMOLED", listOf(Color.Black, Color(0xFF77DABF), Color(0xFF1A211E)))
-    )
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items.forEach { (mode, label, colors) ->
-            val isSel = selected == mode
-            Column(
-                Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)
-                    .border(
-                        width = if (isSel) 2.dp else 0.dp,
-                        color = if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent,
-                        shape = RoundedCornerShape(22.dp)
-                    )
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSelect(mode)
-                    }
-                    .padding(vertical = 12.dp, horizontal = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Box(Modifier.size(34.dp).clip(CircleShape).background(colors[0]).border(1.dp, Color.Gray.copy(alpha = 0.25f), CircleShape), contentAlignment = Alignment.Center) {
-                    Row(Modifier.fillMaxSize()) {
-                        Box(Modifier.weight(1f).background(colors[1]).height(34.dp))
-                        Box(Modifier.weight(1f).background(colors[2]).height(34.dp))
-                    }
-                    if (isSel) {
-                        Box(Modifier.size(18.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Text("Accent color", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            AccentPreset.entries.forEach { preset ->
+                val isSel = selected == preset.id
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(preset.id)
+                        }
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(preset.swatch)
+                            .border(
+                                width = if (isSel) 2.5.dp else 0.dp,
+                                color = if (isSel) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isSel) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                         }
                     }
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        preset.label,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
             }
         }
     }
 }
 
-private fun themeName(mode: Int): String = when (mode) {
-    1 -> "Light"; 2 -> "Dark"; 3 -> "AMOLED"; else -> "Dynamic"
+@Composable
+fun CalibrationSettingsScreen(repo: AppRepo, onBack: () -> Unit) {
+    repo.prefsVersion
+    repo.uiVersion
+    val context = LocalContext.current
+    val prefs = repo.prefs
+    val s = repo.snapshot
+    val autoCap = remember { BatteryReader.readPhoneCapacity(context) }
+    var showSettingsHealth by remember { mutableStateOf(false) }
+    var showCapacity by remember { mutableStateOf(false) }
+    var showLimit by remember { mutableStateOf(false) }
+
+    SubScreen(title = "Calibration", subtitle = "Capacity & comparison inputs", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        GroupedContainer(3) { i, shape ->
+            when (i) {
+                0 -> GroupedActionTile(
+                    "Original capacity", shape,
+                    subtitle = if (prefs.designMah > 0) "Manual override" else "Auto-detected from device",
+                    value = s.capacityMah?.let { "${Calc.fmtInt(it)} mAh" } ?: "—",
+                    icon = Icons.Rounded.BatteryStd,
+                    onClick = { showCapacity = true }
+                )
+                1 -> GroupedActionTile(
+                    "Health in Settings", shape,
+                    subtitle = "Optional side-by-side comparison",
+                    value = if (prefs.settingsPct > 0) "${prefs.settingsPct}%" else "Off",
+                    icon = Icons.Rounded.Shield,
+                    onClick = { showSettingsHealth = true }
+                )
+                else -> GroupedActionTile(
+                    "Charge limit hint", shape,
+                    subtitle = "Label only · reminds you why readings aren't 100%",
+                    value = if (prefs.chargeLimit > 0) "${prefs.chargeLimit}%" else "None",
+                    icon = Icons.Rounded.BatteryChargingFull,
+                    onClick = { showLimit = true }
+                )
+            }
+        }
+        HelpCard("Charge limit hint does not control your charger or alter health math. It simply tells the Health card if you intentionally cap charging (e.g. 80%) so it reminds you to charge to 100% once for a direct fuel-gauge reading.")
+    }
+
+    if (showSettingsHealth) {
+        NumberDialog(
+            title = "Health in Settings",
+            label = "System reported %",
+            initial = if (prefs.settingsPct > 0) prefs.settingsPct.toString() else "",
+            suffix = "%",
+            helper = "Optional reference from your phone's Battery settings to compare alongside our reading.",
+            minValue = 50,
+            maxValue = 100,
+            icon = Icons.Rounded.Shield,
+            presets = listOf(80, 85, 90, 95),
+            clearLabel = if (prefs.settingsPct > 0) "Clear" else null,
+            onClear = if (prefs.settingsPct > 0) { { prefs.settingsPct = 0; repo.notifyPrefs() } } else null,
+            onConfirm = { v -> prefs.settingsPct = v; repo.notifyPrefs() },
+            onDismiss = { showSettingsHealth = false }
+        )
+    }
+    if (showCapacity) {
+        NumberDialog(
+            title = "Original capacity",
+            label = "Rated capacity",
+            initial = if (prefs.designMah > 0) prefs.designMah.toString() else (autoCap?.toString() ?: ""),
+            suffix = "mAh",
+            helper = "Enter the battery capacity printed on your phone's spec sheet.",
+            minValue = 500,
+            maxValue = 30000,
+            icon = Icons.Rounded.BatteryStd,
+            presets = listOf(4500, 5000, 5500, 6000),
+            presetFormat = { "${it / 1000.0}k".replace(".0k", "k") },
+            clearLabel = if (prefs.designMah > 0) "Use auto" else null,
+            onClear = if (prefs.designMah > 0) { { prefs.designMah = 0; repo.recompute(); repo.showNotice("Set to auto") } } else null,
+            onConfirm = { v -> prefs.designMah = v; repo.recompute(); repo.showNotice("Set to ${Calc.fmtInt(v)} mAh") },
+            onDismiss = { showCapacity = false }
+        )
+    }
+    if (showLimit) {
+        NumberDialog(
+            title = "Charge limit hint",
+            label = "Usual stop level",
+            initial = if (prefs.chargeLimit > 0) prefs.chargeLimit.toString() else "",
+            suffix = "%",
+            helper = "Marks partial-charge readings with a subtle reminder when you stop below 100%.",
+            minValue = 50,
+            maxValue = 99,
+            icon = Icons.Rounded.BatteryChargingFull,
+            presets = listOf(75, 80, 85, 90),
+            clearLabel = if (prefs.chargeLimit > 0) "No limit" else null,
+            onClear = if (prefs.chargeLimit > 0) { { prefs.chargeLimit = 0; repo.notifyPrefs() } } else null,
+            onConfirm = { v -> prefs.chargeLimit = v; repo.notifyPrefs() },
+            onDismiss = { showLimit = false }
+        )
+    }
+}
+
+@Composable
+fun MonitoringHubScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
+    repo.prefsVersion
+    repo.uiVersion
+    val context = LocalContext.current
+    val prefs = repo.prefs
+    var showHideNotif by remember { mutableStateOf(false) }
+
+    SubScreen(title = "Monitoring", subtitle = "Background tracking & overnight", onBack = onBack) {
+        Spacer(Modifier.height(6.dp))
+        GroupedContainer(3) { i, shape ->
+            when (i) {
+                0 -> GroupedActionTile("Battery Monitor", shape, subtitle = "Foreground service & reboot recovery", value = if (prefs.monitor) "On" else "Off", icon = Icons.Rounded.MonitorHeart, onClick = { open("settings_monitor") })
+                1 -> GroupedActionTile("Notification style", shape, subtitle = "Preview Live, Quiet, or Hidden", value = when (prefs.hideNotif) { 1 -> "Quiet"; 2 -> "Hidden"; else -> "Live" }, icon = Icons.Rounded.Notifications, onClick = { showHideNotif = true })
+                else -> GroupedActionTile("Usage access", shape, subtitle = "Exact per-app screen-on time", value = if (UsageReader.hasAccess(context)) "Allowed" else "Off", icon = Icons.Rounded.Schedule, onClick = { openUsageAccess(context) })
+            }
+        }
+        SectionLabel("Overnight Drain")
+        GroupedContainer(3) { i, shape ->
+            when (i) {
+                0 -> GroupedToggleTile("Auto-detect nights", shape, prefs.nightAuto, { prefs.nightAuto = it; if (!it) prefs.nightCand = null; repo.notifyPrefs() }, subtitle = "Optional · 3+ h screen off (00:00–05:59)", icon = Icons.Rounded.Bedtime)
+                1 -> GroupedToggleTile("Morning summary", shape, prefs.nightNotify, { prefs.nightNotify = it; repo.notifyPrefs() }, subtitle = "Notify drain rate on wake", icon = Icons.Rounded.Notifications)
+                else -> GroupedActionTile("Overnight details", shape, subtitle = "Chart, history & manual test", icon = Icons.Rounded.Bedtime, onClick = { open("overnight") })
+            }
+        }
+        HelpCard("Health, charging, and usage tracking work even if Auto-detect nights is off.")
+    }
+
+    if (showHideNotif) {
+        ChoiceDialog(
+            title = "Notification style",
+            subtitle = "Changes apply immediately so you can preview them.",
+            options = listOf("Live · concise single line", "Quiet · minimal status line", "Hidden · monitor keeps running"),
+            selectedIndex = prefs.hideNotif.coerceIn(0, 2),
+            onSelect = { idx ->
+                prefs.hideNotif = idx
+                if (prefs.monitor) MonitorJob.refreshMonitor(context)
+                repo.notifyPrefs()
+            },
+            onDismiss = { showHideNotif = false },
+            dismissOnSelect = false
+        )
+    }
 }
 
 fun openUsageAccess(context: Context) {
@@ -376,6 +524,8 @@ fun openUsageAccess(context: Context) {
 
 @Composable
 fun MonitorSettingsScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
+    repo.prefsVersion
+    repo.uiVersion
     val context = LocalContext.current
     val prefs = repo.prefs
     val notif = Notifications.hasPermission(context)
@@ -384,7 +534,7 @@ fun MonitorSettingsScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> U
             (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)
         } catch (_: Throwable) { false }
     }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { repo.bump() }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { repo.notifyPrefs() }
 
     SubScreen(title = "Battery Monitor", onBack = onBack) {
         Spacer(Modifier.height(6.dp))
@@ -420,10 +570,10 @@ fun MonitorSettingsScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> U
             onSelect = { idx ->
                 prefs.hideNotif = idx
                 if (prefs.monitor) MonitorJob.refreshMonitor(context)
-                repo.bump()
+                repo.notifyPrefs()
             }
         )
-        HelpCard("Live shows % icon, watts, Full In ETA, temp, and screen-on drain since unplug — matching the original app format.")
+        HelpCard("Live shows % icon, watts, Full In ETA, temp, and screen-on drain since unplug — in a concise single line.")
 
         SectionLabel("Permissions & Reliability")
         GroupedContainer(3) { i, shape ->
@@ -519,17 +669,17 @@ fun FeedbackScreen(repo: AppRepo, onBack: () -> Unit) {
             GroupedToggleTile("Include device snapshot", shape, includeDetails, { includeDetails = it }, subtitle = "Model, Android version & battery readings")
         }
         Spacer(Modifier.height(14.dp))
-        PrimaryButton("Open form in browser", modifier = Modifier.fillMaxWidth(), onClick = {
-            val url = Sharing.feedbackUrl(repo, topics[topic], message, includeDetails)
+        PrimaryButton("Open GitHub Issue", modifier = Modifier.fillMaxWidth(), onClick = {
+            val url = Sharing.feedbackUrl(context, repo, topics[topic], message, includeDetails)
             if (!Sharing.openUrl(context, url)) {
-                Sharing.copy(context, "feedback", Sharing.feedbackText(repo, topics[topic], message, includeDetails))
+                Sharing.copy(context, "feedback", Sharing.feedbackText(context, repo, topics[topic], message, includeDetails))
                 repo.showNotice("Copied to clipboard")
             }
         })
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TonalButton("Share text", { runCatching { Sharing.shareText(context, Sharing.feedbackText(repo, topics[topic], message, includeDetails)) } }, Modifier.weight(1f))
-            TonalButton("Copy", { Sharing.copy(context, "feedback", Sharing.feedbackText(repo, topics[topic], message, includeDetails)); repo.showNotice("Copied") }, Modifier.weight(1f))
+            TonalButton("Share text", { runCatching { Sharing.shareText(context, Sharing.feedbackText(context, repo, topics[topic], message, includeDetails)) } }, Modifier.weight(1f))
+            TonalButton("Copy", { Sharing.copy(context, "feedback", Sharing.feedbackText(context, repo, topics[topic], message, includeDetails)); repo.showNotice("Copied") }, Modifier.weight(1f))
         }
     }
     if (showTopics) ChoiceDialog("Topic", topics, topic, { topic = it }, { showTopics = false })
@@ -537,11 +687,13 @@ fun FeedbackScreen(repo: AppRepo, onBack: () -> Unit) {
 
 @Composable
 fun DiagnosticsScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
+    repo.prefsVersion
+    repo.uiVersion
     val context = LocalContext.current
     val prefs = repo.prefs
     val text = remember(repo.uiVersion) { repo.buildDiagnostics() }
 
-    SubScreen(title = "Diagnostics", onBack = onBack) {
+    SubScreen(title = "Diagnostics", subtitle = "${Build.MODEL} · Android ${Build.VERSION.RELEASE}", onBack = onBack) {
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PrimaryButton("Share file", modifier = Modifier.weight(1f), onClick = {
@@ -551,11 +703,13 @@ fun DiagnosticsScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit)
                 Sharing.copy(context, "diagnostics", text); repo.showNotice("Copied")
             })
         }
-        SectionLabel("Current sensor calibration")
-        GroupedContainer(2) { i, shape ->
+        SectionLabel("Calibration & info")
+        GroupedContainer(4) { i, shape ->
             when (i) {
                 0 -> GroupedToggleTile("Raw current in µA", shape, prefs.currentMicro, { prefs.currentMicro = it; repo.bump() }, subtitle = "Divide driver value by 1000")
-                else -> GroupedToggleTile("Flip current sign", shape, prefs.currentInverted, { prefs.currentInverted = it; repo.bump() }, subtitle = "Multiply by −1 if charging reads negative")
+                1 -> GroupedToggleTile("Flip current sign", shape, prefs.currentInverted, { prefs.currentInverted = it; repo.bump() }, subtitle = "Multiply by −1 if charging reads negative")
+                2 -> GroupedActionTile("How it's measured", shape, subtitle = "Health methods & weights", icon = Icons.Rounded.Shield, onClick = { open("how") })
+                else -> GroupedActionTile("Phone & device info", shape, subtitle = "${Build.MANUFACTURER} ${Build.MODEL}", icon = Icons.Rounded.Smartphone, onClick = { open("settings_info") })
             }
         }
         SectionLabel("Snapshot")
@@ -719,7 +873,7 @@ fun AboutScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
                 shape = groupedItemShape(3, 4),
                 subtitle = "Replay interactive welcome flow",
                 icon = Icons.Rounded.PlayCircle,
-                onClick = { repo.prefs.setupDone = false; repo.prefs.setupStep = 0; repo.bump() }
+                onClick = { repo.prefs.setupDone = false; repo.prefs.setupStep = 0; repo.notifyPrefs() }
             )
         }
 
@@ -755,7 +909,7 @@ fun AboutScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
             )
         }
         Spacer(Modifier.height(8.dp))
-        GroupedContainer(5) { i, shape ->
+        GroupedContainer(2) { i, shape ->
             when (i) {
                 0 -> GroupedActionTile(
                     "Portfolio", shape,
@@ -763,36 +917,11 @@ fun AboutScreen(repo: AppRepo, onBack: () -> Unit, open: (String) -> Unit) {
                     icon = Icons.Rounded.Language,
                     onClick = { Sharing.openUrl(context, "https://nxd.devh.in") }
                 )
-                1 -> GroupedActionTile(
+                else -> GroupedActionTile(
                     "GitHub", shape,
                     subtitle = "github.com/naveenxd",
                     icon = Icons.AutoMirrored.Rounded.OpenInNew,
                     onClick = { Sharing.openUrl(context, "https://github.com/naveenxd") }
-                )
-                2 -> GroupedActionTile(
-                    "Telegram", shape,
-                    subtitle = "t.me/Naveen_xD",
-                    icon = Icons.AutoMirrored.Rounded.Send,
-                    onClick = { Sharing.openUrl(context, "https://telegram.me/Naveen_xD") }
-                )
-                3 -> GroupedActionTile(
-                    "LinkedIn", shape,
-                    subtitle = "linkedin.com/in/naveen-xd",
-                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                    onClick = { Sharing.openUrl(context, "https://linkedin.com/in/naveen-xd") }
-                )
-                else -> GroupedActionTile(
-                    "Email", shape,
-                    subtitle = "naveenxd@devh.in",
-                    icon = Icons.Rounded.Email,
-                    onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:naveenxd@devh.in")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        }.onFailure {
-                            Sharing.copy(context, "email", "naveenxd@devh.in")
-                            repo.showNotice("Email copied")
-                        }
-                    }
                 )
             }
         }
@@ -900,7 +1029,7 @@ fun MaintenanceScreen(repo: AppRepo, onBack: () -> Unit) {
                     val (t, s, a) = actions[i]
                     GroupedActionTile(t, shape, subtitle = s, onClick = { pending = t to a })
                 }
-                i == actions.size -> GroupedActionTile("Run setup again", shape, subtitle = "Replays welcome flow; keeps data", onClick = { prefs.setupDone = false; prefs.setupStep = 0; repo.bump() })
+                i == actions.size -> GroupedActionTile("Run setup again", shape, subtitle = "Replays welcome flow; keeps data", onClick = { prefs.setupDone = false; prefs.setupStep = 0; repo.notifyPrefs() })
                 else -> GroupedActionTile("Reset all data", shape, subtitle = "Wipes history, readings & alerts", valueColor = MaterialTheme.colorScheme.error, onClick = { showResetAll = true })
             }
         }
