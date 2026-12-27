@@ -81,6 +81,7 @@ class AppRepo private constructor(context: Context) {
     private var lastTimelineAt = 0L
     private var lastWidgetUpdate = 0L
     private var timelineCache: List<TimelinePoint> = TimelinePoint.decode(prefs.timelinePoints)
+    private val recentCurrents = ArrayDeque<Pair<Long, Double>>()
 
     init {
         recompute()
@@ -202,43 +203,121 @@ class AppRepo private constructor(context: Context) {
         lastTimelineAt = now
     }
 
-    /** Returns combined charging + discharging timeline points for the AccuBattery-style Usage graph. */
-    fun unifiedTimeline(): List<TimelinePoint> {
+    /** Returns combined charging + discharging timeline points filtered for spikes/glitches. */
+    fun unifiedTimeline(windowMs: Long = 24L * 3_600_000L, minTs: Long = 0L): List<TimelinePoint> {
         val map = LinkedHashMap<Long, TimelinePoint>()
         fun addPoint(p: TimelinePoint) {
+            if (p.ts <= 0L || p.level !in 1..100) return
             val bucket = (p.ts / 15_000L) * 15_000L
             map[bucket] = p
         }
-        // Seed from legacy discharge points if present
+        val now = System.currentTimeMillis()
+        val cutoff = max(minTs, if (windowMs > 0L) now - windowMs else 0L)
+        // Seed from recent discharge point buffers
         listOf(lastDischargePoints(), dischargePoints()).forEach { arr ->
             for (i in 0 until arr.length()) {
                 val a = arr.optJSONArray(i) ?: continue
                 val ts = a.optLong(0, 0L)
-                if (ts <= 0L) continue
-                addPoint(TimelinePoint(ts, a.optInt(1, 0).coerceIn(0, 100), charging = false, screenOn = a.optInt(2, 0) == 1))
+                val lvl = a.optInt(1, 0)
+                if (ts < cutoff || lvl !in 1..100) continue
+                addPoint(TimelinePoint(ts, lvl, charging = false, screenOn = a.optInt(2, 0) == 1))
             }
         }
-        // Seed from recent charge sessions (last 36h)
-        val cutoff = System.currentTimeMillis() - 36L * 3_600_000L
+        // Seed from recent charge sessions (only sane samples inside window)
         (sessions + listOfNotNull(activeSession)).filter { it.end >= cutoff || it.start >= cutoff }.forEach { s ->
             if (s.samples.isNotEmpty()) {
+                var prevLvl = s.startLevel.coerceIn(1, 100)
                 s.samples.forEach { sm ->
-                    addPoint(TimelinePoint(sm.t, sm.level.coerceIn(0, 100), charging = true, screenOn = false, watts = sm.watts, tempC = sm.tempC))
+                    if (sm.t >= cutoff && sm.level in 1..100 && abs(sm.level - prevLvl) <= 25) {
+                        addPoint(TimelinePoint(sm.t, sm.level, charging = true, screenOn = false, watts = sm.watts, tempC = sm.tempC))
+                        prevLvl = sm.level
+                    }
                 }
-            } else {
-                addPoint(TimelinePoint(s.start, s.startLevel.coerceIn(0, 100), charging = true, screenOn = false, watts = s.avgW, tempC = s.maxTemp))
-                addPoint(TimelinePoint(s.end, s.endLevel.coerceIn(0, 100), charging = true, screenOn = false, watts = s.avgW, tempC = s.maxTemp))
+            } else if (s.start >= cutoff) {
+                addPoint(TimelinePoint(s.start, s.startLevel.coerceIn(1, 100), charging = true, screenOn = false, watts = s.avgW, tempC = s.maxTemp))
+                if (s.end >= cutoff && s.end > s.start) {
+                    addPoint(TimelinePoint(s.end, s.endLevel.coerceIn(1, 100), charging = true, screenOn = false, watts = s.avgW, tempC = s.maxTemp))
+                }
             }
         }
         // Overlay live unified timeline points (highest fidelity)
-        timelineCache.forEach { addPoint(it) }
-        val sorted = map.values.sortedBy { it.ts }
-        // Keep the latest point anchored at current snapshot if valid
+        timelineCache.forEach { if (it.ts >= cutoff) addPoint(it) }
+        val rawSorted = map.values.sortedBy { it.ts }
+        // Remove isolated single-point level spikes (>20% jump away from both immediate neighbors).
+        val cleaned = rawSorted.filterIndexed { i, p ->
+            if (i == 0 || i == rawSorted.lastIndex) true
+            else {
+                val prev = rawSorted[i - 1]
+                val next = rawSorted[i + 1]
+                val jumpPrev = abs(p.level - prev.level)
+                val jumpNext = abs(p.level - next.level)
+                val neighborSpan = abs(next.level - prev.level)
+                !(jumpPrev > 20 && jumpNext > 20 && neighborSpan < 10)
+            }
+        }
+        // Anchor the latest point at current snapshot
         val s = snapshot
-        val curLevel = s.level
-        return if (curLevel != null && (sorted.isEmpty() || s.ts - sorted.last().ts >= 5_000L || sorted.last().level != curLevel)) {
-            sorted + TimelinePoint(s.ts, curLevel.coerceIn(0, 100), s.charging, lastScreenOn, s.powerW ?: 0.0, s.tempC ?: 0.0)
-        } else sorted
+        val curLevel = s.level?.takeIf { it in 1..100 }
+        return if (curLevel != null && (cleaned.isEmpty() || s.ts - cleaned.last().ts >= 5_000L || cleaned.last().level != curLevel)) {
+            cleaned + TimelinePoint(s.ts, curLevel, s.charging, lastScreenOn, s.powerW ?: 0.0, s.tempC ?: 0.0)
+        } else cleaned
+    }
+
+    /** Rolling 1-min average current in mA (uses hardware average first, then live sample ring buffer). */
+    fun avgCurrentMa(now: Long = System.currentTimeMillis()): Double? {
+        val hw = BatteryReader.readAverageCurrent(appContext, prefs)?.let { abs(it) }
+        if (hw != null && hw in 5.0..25_000.0) return hw
+        while (recentCurrents.isNotEmpty() && now - recentCurrents.first().first > 90_000L) {
+            recentCurrents.removeFirst()
+        }
+        if (recentCurrents.isNotEmpty()) {
+            return recentCurrents.sumOf { it.second } / recentCurrents.size
+        }
+        return snapshot.currentMa?.let { abs(it) }?.takeIf { it in 5.0..25_000.0 }
+    }
+
+    data class TimeLeftEstimate(
+        val ms: Long,
+        val ratePctPerHr: Double,
+        val sourceLabel: String // e.g. "Live", "Recent", "Mixed avg"
+    )
+
+    /** Live remaining battery estimate based on real-time draw / recent rolling drain instead of sleep-diluted averages. */
+    fun liveTimeLeft(rec: DischargeRecord?, now: Long = System.currentTimeMillis()): TimeLeftEstimate? {
+        val s = snapshot
+        val level = s.level ?: return null
+        if (s.plugged || level <= 0) return null
+        val capMah = s.capacityMah?.takeIf { it in 500..30_000 }
+
+        // 1) Recent rolling drain from last 45 min of unplugged timeline (if >= 2% dropped)
+        val windowStart = now - 45 * 60_000L
+        val recentPts = timelineCache.filter { it.ts >= windowStart && !it.charging && it.level in 1..100 }
+        var recentRate: Double? = null
+        if (recentPts.size >= 2) {
+            val dtMs = recentPts.last().ts - recentPts.first().ts
+            val dropped = recentPts.first().level - recentPts.last().level
+            if (dtMs >= 10 * 60_000L && dropped >= 2) {
+                recentRate = (dropped / (dtMs / 3_600_000.0)).takeIf { it in 0.5..60.0 }
+            }
+        }
+
+        // 2) Live current draw rate (%/h) from 1-min avg current / rated capacity
+        val curMa = avgCurrentMa(now)
+        val liveRate = if (curMa != null && capMah != null) {
+            (curMa / capMah * 100.0).takeIf { it in 0.5..60.0 }
+        } else null
+
+        val split = rec?.let { drainSplit(it, now, level) }
+        val (rate, label) = when {
+            liveRate != null && recentRate != null -> ((liveRate * 0.55) + (recentRate * 0.45)) to "Live"
+            liveRate != null -> liveRate to "Live"
+            recentRate != null -> recentRate to "Recent"
+            split?.screenOnPctPerHr != null && lastScreenOn -> split.screenOnPctPerHr to "Active avg"
+            split?.overallPctPerHr != null && split.overallPctPerHr > 0.2 -> split.overallPctPerHr to "Mixed avg"
+            else -> return null
+        }
+        val ms = (level / rate * 3_600_000.0).toLong().coerceIn(60_000L, 10L * 86_400_000L)
+        return TimeLeftEstimate(ms, rate, label)
     }
 
     /** Unified chronological feed mixing charge sessions and discharges (AccuBattery-style Usage stream). */
@@ -278,10 +357,12 @@ class AppRepo private constructor(context: Context) {
         val screenOffDropPct: Double,
         val screenOnMs: Long,
         val screenOffMs: Long,
+        val screenOnBasisMs: Long,
+        val screenOffBasisMs: Long,
         val totalMs: Long
     )
 
-    /** Splits discharge drain into overall (combined), screen-on, and screen-off rates. */
+    /** Splits discharge drain into overall (combined), screen-on, and screen-off rates with matched numerators & denominators. */
     fun drainSplit(rec: DischargeRecord, now: Long, currentLevel: Int?): DrainSplit {
         val endRef = if (rec.end > 0L) rec.end else now
         val totalMs = rec.liveTotalMs(now)
@@ -293,25 +374,54 @@ class AppRepo private constructor(context: Context) {
 
         var onDrop = rec.screenOnDropPct
         var offDrop = rec.screenOffDropPct
-        if (onDrop <= 0.0 && offDrop <= 0.0 && drop > 0) {
-            // Fallback for older / pre-update active discharges using recorded timeline points.
-            val pts = timelineCache.filter { it.ts in rec.start..endRef && !it.charging }
-            if (pts.size >= 2) {
-                for (i in 1 until pts.size) {
-                    val prev = pts[i - 1]
-                    val cur = pts[i]
-                    val d = (prev.level - cur.level).coerceAtLeast(0).toDouble()
-                    if (d > 0.0) {
-                        if (prev.screenOn) onDrop += d else offDrop += d
-                    }
+        var onBasisMs = rec.screenOnTrackedMs
+        var offBasisMs = rec.screenOffTrackedMs
+
+        val trackedEnough = (onBasisMs >= 300_000L || offBasisMs >= 600_000L) && (onDrop + offDrop >= max(1.0, drop * 0.45))
+        if (!trackedEnough) {
+            // Compute matched drops & durations strictly from continuous timeline segments (never mixing partial drops with full session duration!).
+            var tlOnDrop = 0.0
+            var tlOffDrop = 0.0
+            var tlOnMs = 0L
+            var tlOffMs = 0L
+            val pts = timelineCache.filter { it.ts in rec.start..endRef && !it.charging && it.level in 1..100 }
+            for (i in 1 until pts.size) {
+                val prev = pts[i - 1]
+                val cur = pts[i]
+                val dt = (cur.ts - prev.ts).coerceAtLeast(0L)
+                // Skip huge unlogged gaps when attributing state duration
+                if (dt > 30 * 60_000L) continue
+                val d = (prev.level - cur.level).coerceAtLeast(0).toDouble()
+                if (prev.screenOn) {
+                    tlOnMs += dt
+                    tlOnDrop += d
+                } else {
+                    tlOffMs += dt
+                    tlOffDrop += d
                 }
             }
+            if (tlOnMs >= 300_000L || tlOffMs >= 600_000L) {
+                onDrop = tlOnDrop
+                offDrop = tlOffDrop
+                onBasisMs = tlOnMs
+                offBasisMs = tlOffMs
+            } else if (rec.screenOnTrackedMs >= 300_000L || rec.screenOffTrackedMs >= 600_000L) {
+                onDrop = rec.screenOnDropPct
+                offDrop = rec.screenOffDropPct
+                onBasisMs = rec.screenOnTrackedMs
+                offBasisMs = rec.screenOffTrackedMs
+            } else {
+                onDrop = 0.0
+                offDrop = 0.0
+                onBasisMs = 0L
+                offBasisMs = 0L
+            }
         }
-        val onRate = if (screenOnMs >= 300_000L && onDrop >= 0.5) onDrop / (screenOnMs / 3_600_000.0) else null
-        val offRate = if (screenOffMs >= 600_000L && (offDrop > 0.0 || screenOffMs >= 1_800_000L)) {
-            offDrop / (screenOffMs / 3_600_000.0)
+        val onRate = if (onBasisMs >= 300_000L && onDrop >= 1.0) onDrop / (onBasisMs / 3_600_000.0) else null
+        val offRate = if (offBasisMs >= 600_000L && (offDrop > 0.0 || offBasisMs >= 1_800_000L)) {
+            offDrop / (offBasisMs / 3_600_000.0)
         } else null
-        return DrainSplit(overall, onRate, offRate, onDrop, offDrop, screenOnMs, screenOffMs, totalMs)
+        return DrainSplit(overall, onRate, offRate, onDrop, offDrop, screenOnMs, screenOffMs, onBasisMs, offBasisMs, totalMs)
     }
 
     @Synchronized
@@ -328,8 +438,9 @@ class AppRepo private constructor(context: Context) {
             val rebooted = active.startElapsed > 0L && (elapsed < active.startElapsed || uptime < active.startUptime)
             val deep = if (rebooted) active.deepSleepMs else active.liveDeepSleepMs(elapsed, uptime)
             val nextLevel = snap.level ?: active.endLevel
-            val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else active.endLevel
-            val lvlDrop = (prevTrack - nextLevel).coerceAtLeast(0).toDouble()
+            val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else -1
+            val lvlDrop = if (prevTrack >= 0) (prevTrack - nextLevel).coerceAtLeast(0).toDouble() else 0.0
+            val trackDelta = if (prevTrack >= 0) delta else 0L
             val updated = active.copy(
                 endLevel = nextLevel,
                 screenOnMs = active.screenOnMs + if (active.screenOnNow) delta else 0L,
@@ -342,7 +453,9 @@ class AppRepo private constructor(context: Context) {
                 startUptime = if (rebooted) uptime else active.startUptime,
                 screenOnDropPct = active.screenOnDropPct + if (active.screenOnNow) lvlDrop else 0.0,
                 screenOffDropPct = active.screenOffDropPct + if (!active.screenOnNow) lvlDrop else 0.0,
-                lastTrackLevel = nextLevel
+                lastTrackLevel = nextLevel,
+                screenOnTrackedMs = active.screenOnTrackedMs + if (active.screenOnNow) trackDelta else 0L,
+                screenOffTrackedMs = active.screenOffTrackedMs + if (!active.screenOnNow) trackDelta else 0L
             )
             saveActiveDischarge(updated)
             snap.level?.let { lvl ->
@@ -414,6 +527,15 @@ class AppRepo private constructor(context: Context) {
         val dtWall = if (lastTickWall > 0) (now - lastTickWall).coerceAtLeast(0) else 0L
         val snap = BatteryReader.read(appContext, prefs)
         snapshot = snap
+        snap.currentMa?.let { ma ->
+            val mag = abs(ma)
+            if (mag in 5.0..25_000.0) {
+                recentCurrents.addLast(now to mag)
+                while (recentCurrents.isNotEmpty() && now - recentCurrents.first().first > 90_000L) {
+                    recentCurrents.removeFirst()
+                }
+            }
+        }
         cpuTemp = BatteryReader.readCpuTemp()
         thermalStatus = Calc.thermalStatus(appContext)
         val level = snap.level
@@ -530,8 +652,9 @@ class AppRepo private constructor(context: Context) {
                 val total = (now - active.start).coerceAtLeast(0L)
                 val sm = if (active.startMah > 0) active.startMah else (counter ?: 0)
                 val usedMah = if (sm > 0 && counter != null && counter > 0 && sm >= counter) (sm - counter) else active.usedMah
-                val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else active.endLevel
-                val lvlDrop = (prevTrack - level).coerceAtLeast(0).toDouble()
+                val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else -1
+                val lvlDrop = if (prevTrack >= 0) (prevTrack - level).coerceAtLeast(0).toDouble() else 0.0
+                val trackDelta = if (prevTrack >= 0) delta else 0L
                 val updated = active.copy(
                     endLevel = level,
                     screenOnMs = nextScreenOnMs,
@@ -546,7 +669,9 @@ class AppRepo private constructor(context: Context) {
                     usedMah = usedMah,
                     screenOnDropPct = active.screenOnDropPct + if (active.screenOnNow) lvlDrop else 0.0,
                     screenOffDropPct = active.screenOffDropPct + if (!active.screenOnNow) lvlDrop else 0.0,
-                    lastTrackLevel = level
+                    lastTrackLevel = level,
+                    screenOnTrackedMs = active.screenOnTrackedMs + if (active.screenOnNow) trackDelta else 0L,
+                    screenOffTrackedMs = active.screenOffTrackedMs + if (!active.screenOnNow) trackDelta else 0L
                 )
                 saveActiveDischarge(updated)
                 if (now - lastPointsAt >= 60_000L || updated.totalMs == 0L) {
@@ -574,8 +699,9 @@ class AppRepo private constructor(context: Context) {
                 active.startMah - counter
             } else active.usedMah
             val finalEndLevel = level ?: active.endLevel
-            val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else active.endLevel
-            val lvlDrop = (prevTrack - finalEndLevel).coerceAtLeast(0).toDouble()
+            val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else -1
+            val lvlDrop = if (prevTrack >= 0) (prevTrack - finalEndLevel).coerceAtLeast(0).toDouble() else 0.0
+            val trackDelta = if (prevTrack >= 0) delta else 0L
             val rec = active.copy(
                 end = now,
                 endLevel = finalEndLevel,
@@ -589,7 +715,9 @@ class AppRepo private constructor(context: Context) {
                 usedMah = finalUsedMah,
                 screenOnDropPct = active.screenOnDropPct + if (active.screenOnNow) lvlDrop else 0.0,
                 screenOffDropPct = active.screenOffDropPct + if (!active.screenOnNow) lvlDrop else 0.0,
-                lastTrackLevel = finalEndLevel
+                lastTrackLevel = finalEndLevel,
+                screenOnTrackedMs = active.screenOnTrackedMs + if (active.screenOnNow) trackDelta else 0L,
+                screenOffTrackedMs = active.screenOffTrackedMs + if (!active.screenOnNow) trackDelta else 0L
             )
             if (rec.totalMs >= 60_000L || rec.end - rec.start >= 60_000L) {
                 val withApps = rec.copy(

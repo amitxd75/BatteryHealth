@@ -331,7 +331,9 @@ data class DischargeRecord(
     val usedMah: Int = 0,
     val screenOnDropPct: Double = 0.0,
     val screenOffDropPct: Double = 0.0,
-    val lastTrackLevel: Int = -1
+    val lastTrackLevel: Int = -1,
+    val screenOnTrackedMs: Long = 0L,
+    val screenOffTrackedMs: Long = 0L
 ) {
     val levelDrop: Int get() = (startLevel - endLevel).coerceAtLeast(0)
     val complete: Boolean get() = end > 0
@@ -365,6 +367,7 @@ data class DischargeRecord(
         .put("se", startElapsed).put("su", startUptime).put("ee", endElapsed).put("eu", endUptime)
         .put("sm", startMah).put("um", usedMah)
         .put("sond", screenOnDropPct).put("sofd", screenOffDropPct).put("ltl", lastTrackLevel)
+        .put("sontm", screenOnTrackedMs).put("softm", screenOffTrackedMs)
 
     companion object {
         fun fromJson(o: JSONObject) = DischargeRecord(
@@ -376,7 +379,9 @@ data class DischargeRecord(
             o.optInt("sm", 0), o.optInt("um", 0),
             o.optDouble("sond", 0.0).takeIf { !it.isNaN() } ?: 0.0,
             o.optDouble("sofd", 0.0).takeIf { !it.isNaN() } ?: 0.0,
-            o.optInt("ltl", -1)
+            o.optInt("ltl", -1),
+            o.optLong("sontm", 0L),
+            o.optLong("softm", 0L)
         )
         fun encode(list: List<DischargeRecord>): String {
             val a = JSONArray()
