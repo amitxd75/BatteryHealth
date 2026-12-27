@@ -75,12 +75,19 @@ class Prefs(context: Context) {
     var tempAlertC: Int
         get() = sp.getInt("temp_alert_c", 42)
         set(v) = sp.edit().putInt("temp_alert_c", v).apply()
+    /** Mandatory: overnight drain detection is always enabled while Monitor runs. */
     var nightAuto: Boolean
-        get() = sp.getBoolean("night_auto", true)
-        set(v) = sp.edit().putBoolean("night_auto", v).apply()
+        get() = true
+        set(_) = sp.edit().putBoolean("night_auto", true).apply()
     var nightNotify: Boolean
         get() = sp.getBoolean("night_notify", true)
         set(v) = sp.edit().putBoolean("night_notify", v).apply()
+    var lastUpdateCheckMs: Long
+        get() = sp.getLong("last_update_check_ms", 0L)
+        set(v) = sp.edit().putLong("last_update_check_ms", v).apply()
+    var dismissedUpdateTag: String
+        get() = sp.getString("dismissed_update_tag", "") ?: ""
+        set(v) = sp.edit().putString("dismissed_update_tag", v).apply()
     var paired: Boolean
         get() = sp.getBoolean("paired", false)
         set(v) = sp.edit().putBoolean("paired", v).apply()

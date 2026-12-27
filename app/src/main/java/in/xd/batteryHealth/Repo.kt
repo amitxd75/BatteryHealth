@@ -76,7 +76,7 @@ class AppRepo private constructor(context: Context) {
     var lastTickElapsed = 0L
     private var lastTickUptime = 0L
     private var lastTickWall = 0L
-    private var lastScreenOn = true
+    private var lastScreenOn = isScreenInteractive(appContext)
     private var lastPointsAt = 0L
     private var lastTimelineAt = 0L
     private var lastWidgetUpdate = 0L
@@ -189,13 +189,14 @@ class AppRepo private constructor(context: Context) {
 
     private fun appendTimelinePoint(now: Long, level: Int, charging: Boolean, screenOn: Boolean, watts: Double, tempC: Double, force: Boolean = false) {
         val last = timelineCache.lastOrNull()
+        val minInterval = if (screenOn || charging) 60_000L else 180_000L
         val shouldAdd = force || last == null ||
-            now - last.ts >= 60_000L ||
+            now - last.ts >= minInterval ||
             last.level != level ||
             last.charging != charging ||
             last.screenOn != screenOn
         if (!shouldAdd) return
-        val next = (timelineCache + TimelinePoint(now, level.coerceIn(0, 100), charging, screenOn, watts, tempC)).takeLast(600)
+        val next = (timelineCache + TimelinePoint(now, level.coerceIn(0, 100), charging, screenOn, watts, tempC)).takeLast(1440)
         timelineCache = next
         prefs.timelinePoints = TimelinePoint.encode(next)
         lastTimelineAt = now
@@ -269,6 +270,50 @@ class AppRepo private constructor(context: Context) {
         return tracked.coerceAtMost(rec.liveTotalMs(now).coerceAtLeast(tracked))
     }
 
+    data class DrainSplit(
+        val overallPctPerHr: Double?,
+        val screenOnPctPerHr: Double?,
+        val screenOffPctPerHr: Double?,
+        val screenOnDropPct: Double,
+        val screenOffDropPct: Double,
+        val screenOnMs: Long,
+        val screenOffMs: Long,
+        val totalMs: Long
+    )
+
+    /** Splits discharge drain into overall (combined), screen-on, and screen-off rates. */
+    fun drainSplit(rec: DischargeRecord, now: Long, currentLevel: Int?): DrainSplit {
+        val endRef = if (rec.end > 0L) rec.end else now
+        val totalMs = rec.liveTotalMs(now)
+        val screenOnMs = accurateScreenOnMs(rec, now)
+        val screenOffMs = (totalMs - screenOnMs).coerceAtLeast(0L)
+        val endLvl = if (rec.end == 0L) (currentLevel ?: rec.endLevel) else rec.endLevel
+        val drop = max(0, rec.startLevel - endLvl)
+        val overall = if (totalMs >= 60_000L && drop > 0) drop / (totalMs / 3_600_000.0) else null
+
+        var onDrop = rec.screenOnDropPct
+        var offDrop = rec.screenOffDropPct
+        if (onDrop <= 0.0 && offDrop <= 0.0 && drop > 0) {
+            // Fallback for older / pre-update active discharges using recorded timeline points.
+            val pts = timelineCache.filter { it.ts in rec.start..endRef && !it.charging }
+            if (pts.size >= 2) {
+                for (i in 1 until pts.size) {
+                    val prev = pts[i - 1]
+                    val cur = pts[i]
+                    val d = (prev.level - cur.level).coerceAtLeast(0).toDouble()
+                    if (d > 0.0) {
+                        if (prev.screenOn) onDrop += d else offDrop += d
+                    }
+                }
+            }
+        }
+        val onRate = if (screenOnMs >= 300_000L && onDrop >= 0.5) onDrop / (screenOnMs / 3_600_000.0) else null
+        val offRate = if (screenOffMs >= 600_000L && (offDrop > 0.0 || screenOffMs >= 1_800_000L)) {
+            offDrop / (screenOffMs / 3_600_000.0)
+        } else null
+        return DrainSplit(overall, onRate, offRate, onDrop, offDrop, screenOnMs, screenOffMs, totalMs)
+    }
+
     @Synchronized
     fun onScreenChanged(screenOn: Boolean) {
         val now = System.currentTimeMillis()
@@ -280,15 +325,24 @@ class AppRepo private constructor(context: Context) {
         if (!snap.plugged && active != null && active.end == 0L) {
             val refTs = if (active.lastScreenChangeTs > 0L) active.lastScreenChangeTs else now
             val delta = (now - refTs).coerceAtLeast(0L)
-            val deep = active.liveDeepSleepMs(elapsed, uptime)
+            val rebooted = active.startElapsed > 0L && (elapsed < active.startElapsed || uptime < active.startUptime)
+            val deep = if (rebooted) active.deepSleepMs else active.liveDeepSleepMs(elapsed, uptime)
+            val nextLevel = snap.level ?: active.endLevel
+            val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else active.endLevel
+            val lvlDrop = (prevTrack - nextLevel).coerceAtLeast(0).toDouble()
             val updated = active.copy(
-                endLevel = snap.level ?: active.endLevel,
+                endLevel = nextLevel,
                 screenOnMs = active.screenOnMs + if (active.screenOnNow) delta else 0L,
                 screenOffMs = active.screenOffMs + if (!active.screenOnNow) delta else 0L,
                 deepSleepMs = deep,
                 totalMs = (now - active.start).coerceAtLeast(0L),
                 screenOnNow = screenOn,
-                lastScreenChangeTs = now
+                lastScreenChangeTs = now,
+                startElapsed = if (rebooted) elapsed else active.startElapsed,
+                startUptime = if (rebooted) uptime else active.startUptime,
+                screenOnDropPct = active.screenOnDropPct + if (active.screenOnNow) lvlDrop else 0.0,
+                screenOffDropPct = active.screenOffDropPct + if (!active.screenOnNow) lvlDrop else 0.0,
+                lastTrackLevel = nextLevel
             )
             saveActiveDischarge(updated)
             snap.level?.let { lvl ->
@@ -324,16 +378,30 @@ class AppRepo private constructor(context: Context) {
         prefs.putLong(key, prefs.getLong(key, 0L) + dt)
     }
 
+    /**
+     * Returns true when a screen-off stretch (>= 3 h) overlaps the 00:00–06:00 night window
+     * by at least 2 hours — cleanly matching 9 PM → 10 AM, 12:30 AM → 8:30 AM, 2 AM → 9 AM,
+     * 10 PM → 5 AM, etc., while skipping daytime naps.
+     */
     private fun coversNightWindow(start: Long, end: Long): Boolean {
-        val c = Calendar.getInstance().apply { timeInMillis = start }
-        val startHour = c.get(Calendar.HOUR_OF_DAY)
-        val ws = Calendar.getInstance().apply {
+        if (end - start < 3 * 3_600_000L) return false
+        var overlapMs = 0L
+        val cal = Calendar.getInstance().apply {
             timeInMillis = start
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-            if (startHour >= 12) add(Calendar.DAY_OF_YEAR, 1)
-        }.timeInMillis
-        val we = ws + 5 * 3_600_000L + 59 * 60_000L
-        return start <= ws && end >= we
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        while (cal.timeInMillis <= end) {
+            val ws = cal.timeInMillis
+            val we = ws + 6 * 3_600_000L
+            val lo = max(start, ws)
+            val hi = min(end, we)
+            if (hi > lo) overlapMs += hi - lo
+            cal.add(Calendar.DAY_OF_YEAR, 1)
+        }
+        return overlapMs >= 2 * 3_600_000L
     }
 
     @Synchronized
@@ -350,9 +418,7 @@ class AppRepo private constructor(context: Context) {
         thermalStatus = Calc.thermalStatus(appContext)
         val level = snap.level
         val counter = snap.counterMah
-        val screenOn = try {
-            (appContext.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
-        } catch (_: Throwable) { true }
+        val screenOn = isScreenInteractive(appContext)
 
         // 1. Save full-charge readings (100% with charge counter).
         if (level != null && level >= 100 && counter != null && counter > 0) {
@@ -412,8 +478,11 @@ class AppRepo private constructor(context: Context) {
                     lb = level
                     lbu = uah
                 }
+                val fixedStartMah = if (current.startMah > 0) current.startMah else mah
                 saveActiveSession(current.copy(
-                    end = now, endLevel = level, endMah = if (mah > 0) mah else current.endMah,
+                    end = now, endLevel = level,
+                    startMah = fixedStartMah,
+                    endMah = if (mah > 0) mah else current.endMah,
                     peakW = max(current.peakW, w), sumW = current.sumW + w, nW = current.nW + 1,
                     maxTemp = max(current.maxTemp, temp), plug = snap.plug, samples = samples,
                     firstBoundary = fb, firstBoundaryUah = fbu, lastBoundary = lb, lastBoundaryUah = lbu,
@@ -439,7 +508,8 @@ class AppRepo private constructor(context: Context) {
                     fullUnplug = level >= 100,
                     screenOnNow = screenOn, lastScreenChangeTs = now,
                     startElapsed = elapsed, startUptime = uptime,
-                    startMah = counter ?: 0, usedMah = 0
+                    startMah = counter ?: 0, usedMah = 0,
+                    lastTrackLevel = level
                 )
                 saveActiveDischarge(rec)
                 prefs.lastUnplugMs = now
@@ -453,12 +523,15 @@ class AppRepo private constructor(context: Context) {
                 val delta = (now - refTs).coerceAtLeast(0L)
                 val nextScreenOnMs = active.screenOnMs + if (active.screenOnNow) delta else 0L
                 val nextScreenOffMs = active.screenOffMs + if (!active.screenOnNow) delta else 0L
-                val startEl = if (active.startElapsed > 0L) active.startElapsed else elapsed
-                val startUp = if (active.startUptime > 0L) active.startUptime else uptime
-                val deep = ((elapsed - startEl) - (uptime - startUp)).coerceAtLeast(0L)
+                val rebooted = active.startElapsed > 0L && (elapsed < active.startElapsed || uptime < active.startUptime)
+                val startEl = if (rebooted || active.startElapsed <= 0L) elapsed else active.startElapsed
+                val startUp = if (rebooted || active.startUptime <= 0L) uptime else active.startUptime
+                val deep = if (rebooted) active.deepSleepMs else ((elapsed - startEl) - (uptime - startUp)).coerceAtLeast(0L)
                 val total = (now - active.start).coerceAtLeast(0L)
                 val sm = if (active.startMah > 0) active.startMah else (counter ?: 0)
                 val usedMah = if (sm > 0 && counter != null && counter > 0 && sm >= counter) (sm - counter) else active.usedMah
+                val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else active.endLevel
+                val lvlDrop = (prevTrack - level).coerceAtLeast(0).toDouble()
                 val updated = active.copy(
                     endLevel = level,
                     screenOnMs = nextScreenOnMs,
@@ -470,7 +543,10 @@ class AppRepo private constructor(context: Context) {
                     startElapsed = startEl,
                     startUptime = startUp,
                     startMah = sm,
-                    usedMah = usedMah
+                    usedMah = usedMah,
+                    screenOnDropPct = active.screenOnDropPct + if (active.screenOnNow) lvlDrop else 0.0,
+                    screenOffDropPct = active.screenOffDropPct + if (!active.screenOnNow) lvlDrop else 0.0,
+                    lastTrackLevel = level
                 )
                 saveActiveDischarge(updated)
                 if (now - lastPointsAt >= 60_000L || updated.totalMs == 0L) {
@@ -485,29 +561,35 @@ class AppRepo private constructor(context: Context) {
             val refTs = if (active.lastScreenChangeTs > 0L) active.lastScreenChangeTs else now
             val delta = (now - refTs).coerceAtLeast(0L)
             val flushedOn = active.screenOnMs + if (active.screenOnNow) delta else 0L
-            val flushedOff = active.screenOffMs + if (!active.screenOnNow) delta else 0L
-            val deep = if (active.startElapsed > 0L) {
+            val rebooted = active.startElapsed > 0L && (elapsed < active.startElapsed || uptime < active.startUptime)
+            val deep = if (rebooted || active.startElapsed <= 0L) active.deepSleepMs else {
                 ((elapsed - active.startElapsed) - (uptime - active.startUptime)).coerceAtLeast(0L)
-            } else active.deepSleepMs
+            }
             val usageScreenOn = UsageReader.totalScreenOnMs(appContext, active.start)
-            val finalScreenOn = if (usageScreenOn != null && usageScreenOn > flushedOn) {
-                usageScreenOn.coerceAtMost((now - active.start).coerceAtLeast(0L))
-            } else flushedOn
             val total = (now - active.start).coerceAtLeast(0L)
+            val finalScreenOn = if (usageScreenOn != null && usageScreenOn > flushedOn) {
+                usageScreenOn.coerceAtMost(total)
+            } else flushedOn.coerceAtMost(total)
             val finalUsedMah = if (active.startMah > 0 && counter != null && counter > 0 && active.startMah >= counter) {
                 active.startMah - counter
             } else active.usedMah
+            val finalEndLevel = level ?: active.endLevel
+            val prevTrack = if (active.lastTrackLevel >= 0) active.lastTrackLevel else active.endLevel
+            val lvlDrop = (prevTrack - finalEndLevel).coerceAtLeast(0).toDouble()
             val rec = active.copy(
                 end = now,
-                endLevel = level ?: active.endLevel,
+                endLevel = finalEndLevel,
                 screenOnMs = finalScreenOn,
-                screenOffMs = (total - finalScreenOn).coerceAtLeast(flushedOff.coerceAtLeast(0L)),
+                screenOffMs = (total - finalScreenOn).coerceAtLeast(0L),
                 deepSleepMs = deep.coerceAtMost(total),
                 totalMs = total,
                 fullUnplug = active.startLevel >= 100,
                 endElapsed = elapsed,
                 endUptime = uptime,
-                usedMah = finalUsedMah
+                usedMah = finalUsedMah,
+                screenOnDropPct = active.screenOnDropPct + if (active.screenOnNow) lvlDrop else 0.0,
+                screenOffDropPct = active.screenOffDropPct + if (!active.screenOnNow) lvlDrop else 0.0,
+                lastTrackLevel = finalEndLevel
             )
             if (rec.totalMs >= 60_000L || rec.end - rec.start >= 60_000L) {
                 val withApps = rec.copy(
@@ -569,20 +651,36 @@ class AppRepo private constructor(context: Context) {
             notice = "Discharge test ended when charger was plugged in"
         }
 
-        // 5. Screen transition / automatic overnight drain.
+        // 5. Screen transition / mandatory automatic overnight drain (always enabled).
         if (lastScreenOn != screenOn) {
             handleScreenTransition(now, elapsed, uptime, snap, screenOn)
             lastScreenOn = screenOn
         }
-        if (!screenOn && prefs.nightCand != null) {
-            // While screen is on but not yet 2 minutes, check finalize.
-        }
-        if (screenOn && prefs.nightCand != null) {
-            val cand = readCand()
-            if (cand != null && cand.has("ps")) {
-                val ps = cand.optLong("ps")
+        val candNow = readCand()
+        if (candNow == null && !screenOn && !snap.plugged && level != null) {
+            // Catch screen-off sessions started when unplugged after screen turned off or after a restart.
+            startNightCand(now, elapsed, uptime, snap)
+        } else if (candNow != null) {
+            if (snap.plugged) {
+                // Finalize right away if plugging in right after waking up (don't lose the whole night!).
+                if (!candNow.has("ps")) {
+                    candNow.put("ps", now).put("pes", elapsed).put("pus", uptime)
+                        .put("pl", level ?: candNow.optInt("l"))
+                        .put("pm", counter ?: candNow.optInt("m"))
+                }
+                finalizeCand(candNow)
+                prefs.nightCand = null
+            } else if (screenOn) {
+                if (!candNow.has("ps")) {
+                    // Process restarted while screen was turning on after Doze — stamp end right now.
+                    candNow.put("ps", now).put("pes", elapsed).put("pus", uptime)
+                        .put("pl", level ?: candNow.optInt("l"))
+                        .put("pm", counter ?: candNow.optInt("m"))
+                    prefs.nightCand = candNow.toString()
+                }
+                val ps = candNow.optLong("ps")
                 if (now - ps >= 2 * 60_000L) {
-                    finalizeCand(cand)
+                    finalizeCand(candNow)
                     prefs.nightCand = null
                 }
             }
@@ -636,10 +734,19 @@ class AppRepo private constructor(context: Context) {
         prefs.nightCand?.let { JSONObject(it) }
     } catch (_: Throwable) { null }
 
+    private fun startNightCand(now: Long, elapsed: Long, uptime: Long, snap: Snapshot) {
+        val level = snap.level ?: return
+        val c = JSONObject()
+            .put("s", now).put("l", level).put("m", snap.counterMah ?: 0)
+            .put("w", 0).put("es", elapsed).put("us", uptime)
+        prefs.nightCand = c.toString()
+        diag("overnight candidate started at $level%")
+    }
+
     private fun handleScreenTransition(now: Long, elapsed: Long, uptime: Long, snap: Snapshot, screenOn: Boolean) {
         val cand = readCand()
         if (screenOn && cand != null) {
-            // Start a potential quick check. Do not finalize until it lasts 2 minutes.
+            // Start a potential quick check. Do not finalize until it lasts 2 minutes (or plug-in).
             if (!cand.has("ps")) {
                 cand.put("ps", now)
                 cand.put("pes", elapsed)
@@ -657,14 +764,13 @@ class AppRepo private constructor(context: Context) {
                     cand.remove("ps"); cand.remove("pes"); cand.remove("pus"); cand.remove("pl"); cand.remove("pm")
                     prefs.nightCand = cand.toString()
                 } else {
+                    finalizeCand(cand)
                     prefs.nightCand = null
+                    if (!snap.plugged && snap.level != null) startNightCand(now, elapsed, uptime, snap)
                 }
             }
-        } else if (!screenOn && cand == null && prefs.nightAuto && !snap.plugged && snap.level != null) {
-            val c = JSONObject()
-                .put("s", now).put("l", snap.level).put("m", snap.counterMah ?: 0)
-                .put("w", 0).put("es", elapsed).put("us", uptime)
-            prefs.nightCand = c.toString()
+        } else if (!screenOn && cand == null && !snap.plugged && snap.level != null) {
+            startNightCand(now, elapsed, uptime, snap)
         }
     }
 
@@ -675,13 +781,16 @@ class AppRepo private constructor(context: Context) {
         val dur = end - start
         if (dur < 3 * 3_600_000L) return
         if (!coversNightWindow(start, end)) return
+        if (nights.any { abs(it.start - start) < 60_000L }) return
         val es = cand.optLong("es", 0L)
         val us = cand.optLong("us", 0L)
         val pes = cand.optLong("pes", 0L)
         val pus = cand.optLong("pus", 0L)
-        val elapsedTotal = (pes - es).coerceAtLeast(1L)
-        val awake = (pus - us).coerceIn(0L, elapsedTotal)
-        val deepPct = ((elapsedTotal - awake).toDouble() / elapsedTotal * 100.0).coerceIn(0.0, 100.0)
+        val deepPct = if (es > 0L && pes >= es && pus >= us) {
+            val elapsedTotal = (pes - es).coerceAtLeast(1L)
+            val awake = (pus - us).coerceIn(0L, elapsedTotal)
+            ((elapsedTotal - awake).toDouble() / elapsedTotal * 100.0).coerceIn(0.0, 100.0)
+        } else 0.0
         val startLevel = cand.optInt("l")
         val endLevel = cand.optInt("pl", startLevel)
         val startMah = cand.optInt("m", 0)
@@ -700,7 +809,7 @@ class AppRepo private constructor(context: Context) {
         )
         saveNights(nights + night)
         if (prefs.nightNotify) Notifications.morningSummary(appContext, night)
-        diag("overnight saved rate=${Calc.fmtNumber(rate)}%/h deep=${Calc.fmtNumber(deepPct, 0)}%")
+        diag("overnight saved ${startLevel}%->${endLevel}% rate=${Calc.fmtNumber(rate)}%/h deep=${Calc.fmtNumber(deepPct, 0)}%")
     }
 
     private fun usageScreenApps(since: Long): List<AppUse> {
@@ -884,7 +993,7 @@ class AppRepo private constructor(context: Context) {
         val sb = StringBuilder()
         sb.appendLine("Battery Health — Diagnostics")
         sb.appendLine("Generated: ${SimpleDateFormat("d MMM yyyy, HH:mm:ss", Locale.US).format(Date())}")
-        sb.appendLine("App: 1.0.0 (1) · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
+        sb.appendLine("App: ${AppUpdater.currentVersion(appContext)} (${AppUpdater.currentVersionCode(appContext)}) · Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · ${Build.MANUFACTURER} ${Build.MODEL}")
         sb.appendLine()
         sb.appendLine("— Battery now —")
         sb.appendLine("Level: ${s.level?.let { "$it%" } ?: "Not available"}")

@@ -206,14 +206,14 @@ object UsageReader {
                         if (interactiveStart == null) interactiveStart = e.timeStamp
                     }
                     UsageEvents.Event.SCREEN_NON_INTERACTIVE -> {
-                        sawEvent = true
                         if (interactiveStart != null) {
                             total += (e.timeStamp - interactiveStart).coerceAtLeast(0L)
                             interactiveStart = null
-                        } else {
+                        } else if (!sawEvent) {
                             // Screen was already on when the discharge window started.
                             total += (e.timeStamp - since).coerceAtLeast(0L)
                         }
+                        sawEvent = true
                     }
                 }
             }

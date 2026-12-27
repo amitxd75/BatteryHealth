@@ -40,15 +40,7 @@ class MonitorService : Service() {
         }
     }
 
-    private fun isDisplayInteractive(): Boolean = try {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        if (!pm.isInteractive) false
-        else {
-            val dm = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            val d = dm.getDisplay(Display.DEFAULT_DISPLAY)
-            d == null || d.state != Display.STATE_OFF
-        }
-    } catch (_: Throwable) { true }
+    private fun isDisplayInteractive(): Boolean = isScreenInteractive(this)
 
     private fun handleScreenChange(isOn: Boolean) {
         if (lastScreenState == isOn) return
@@ -224,3 +216,13 @@ class BootReceiver : BroadcastReceiver() {
         }
     }
 }
+
+internal fun isScreenInteractive(context: Context): Boolean = try {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+    if (!pm.isInteractive) false
+    else {
+        val dm = context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        val d = dm.getDisplay(Display.DEFAULT_DISPLAY)
+        d == null || d.state != Display.STATE_OFF
+    }
+} catch (_: Throwable) { true }
