@@ -16,6 +16,7 @@
 -keep public class in.xd.batteryHealth.MonitorService { public <init>(); }
 -keep public class in.xd.batteryHealth.MonitorJob { public <init>(); }
 -keep public class in.xd.batteryHealth.BootReceiver { public <init>(); }
+-keep public class in.xd.batteryHealth.UpdateInstallReceiver { public <init>(); }
 
 # Ensure androidx.graphics.path native JNI bridge is preserved for Material 3 RoundedPolygon / shapes
 -keep class androidx.graphics.path.** { *; }

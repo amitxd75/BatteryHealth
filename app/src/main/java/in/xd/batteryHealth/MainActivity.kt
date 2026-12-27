@@ -141,6 +141,11 @@ fun AppRoot() {
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+    LaunchedEffect(repo, setupDone) {
+        if (setupDone) {
+            runCatching { AppUpdater.maybeAutoCheck(context, repo.prefs) }
+        }
+    }
     LaunchedEffect(repo) {
         while (true) {
             if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
@@ -266,6 +271,9 @@ fun AppRoot() {
                             }
                         }
                     }
+                }
+                if (AppUpdater.showSheet) {
+                    UpdateBottomSheet(repo)
                 }
                 }
             }
