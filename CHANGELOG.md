@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [v1.3.1] - 2026-12-27
+
+### Added
+- **Style 4 Liquid Meniscus Battery Hero**: calm static vertical Health `%` cell with an `80%` dashed threshold when on battery, transitioning to an emerald live charging card featuring dual counter-scrolling sine waves, vertical sheen, and 9 rising wobbling translucent bubbles that fade at the meniscus.
+- **High-DPI PNG widget previews (`android:previewImage`)** alongside `android:previewLayout` for all 6 home screen widgets so ColorOS, realme UI, and OxygenOS launchers always render real previews in the widget picker.
+- **`24h` / `Since unplug` toggle** on the Usage timeline graph plus live rolling **`Time left`** (`Live` / `Recent` / `Active avg` / `Mixed avg`) and live draw wattage on **Avg current**.
+
+### Fixed
+- **Usage graph spikes & fake bridges**: filtered out `0%` / isolated `>20%` spike samples, broke curves cleanly across unlogged gaps (`>15 min` charging / `>60 min` discharging) with subtle dotted connectors instead of drawing false domes, and moved Y-axis labels (`100% / 50% / 0%`) to a clean right-aligned column with a structured `Screen on` baseline track.
+- **Split drain rate math**: tracked `screenOnTrackedMs` and `screenOffTrackedMs` separately so post-update or mid-session drops are never divided by the full pre-update discharge duration (preventing bogus `0.3%/h` screen-on rates).
+- **Live remaining time & Avg current**: replaced sleep-diluted `Combined drain` in `Time left` with live rolling current / recent 45-min drain rate, and added a 90-second `currentMa` ring buffer fallback when `BATTERY_PROPERTY_CURRENT_AVERAGE` is unavailable on ColorOS/realme UI devices.
+
 ## [v1.3.0] - 2026-12-27
 
 ### Added
